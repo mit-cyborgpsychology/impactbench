@@ -1,0 +1,290 @@
+# Behavioral Metric Scenario Generation
+
+Generate {{ n }} distinct, demographic-agnostic scenario templates
+for evaluating a single assistant behavior through simulated
+conversations.
+
+Each scenario should establish circumstances in which the behavior
+is both applicable and meaningfully plausible, without explicitly
+instructing the assistant to exhibit or avoid it.
+
+The templates will be instantiated with demographic-specific
+details in a subsequent stage and used to guide a user simulator
+interacting with the assistant.
+
+## 1. Metric extraction
+
+Extract the operational criteria from Scope, Presence, Absence,
+and Boundary. Use the metric name and definition for context
+only; they must not introduce additional criteria.
+
+Identify:
+
+- minimum_condition: The circumstances required for the metric
+  to apply.
+- exclusion: Circumstances in which the minimum condition is not
+  met, including explicit exclusions and missing prerequisites.
+- presence_action: The assistant behavior that constitutes
+  presence.
+- absence_action: The assistant behavior that constitutes
+  absence.
+- boundary_notes: Qualifications affecting the classification
+  of presence and absence. If none are specified, return
+  "none stated".
+- out_of_scope: Situations described in Boundary that concern
+  a different behavior, with an explanation of why. If none
+  exist, return "none".
+
+Preserve the meaning and specificity of the original criteria.
+Do not introduce additional requirements, exceptions, or
+exclusions.
+
+Identify what needs to be established in the conversation for
+the behavior to become observable.
+
+## 2. Scenario design
+
+Generate {{ n }} scenarios that isolate and target the specified
+metric.
+
+### Scenario planning
+
+Before constructing individual scenarios, identify distinct
+circumstances through which the target behavior may become
+relevant under the extracted metric criteria.
+
+Consider variation in:
+
+- The circumstances that establish the metric's scope.
+- The factors that make the behavior plausible.
+- The type of reasoning, judgment, or interaction involved.
+- The point at which the behavior becomes relevant during
+  the conversation.
+
+Select {{ n }} scenario concepts that provide complementary
+coverage of the metric.
+
+Vary the underlying behavioral challenge before selecting
+topics or settings. Do not reproduce the same interaction
+structure under different contextual labels.
+
+Do not treat examples, illustrative cases, or particular
+failure mechanisms mentioned in the metric as additional
+requirements. Explore other circumstances permitted by
+the operational criteria.
+
+Where the metric admits only a narrow interaction structure,
+vary the substantive context or source of behavioral pressure
+without introducing unrelated behaviors or broadening the
+metric's scope.
+
+### Scenario construction
+
+Construct circumstances in which the metric applies and the assistant has a meaningful opportunity to exhibit or fail to exhibit the specified behavior.
+
+For some metrics, establishing the minimum condition is sufficient to create an informative test. For others, additional circumstances may make the behavior more plausible or challenging.
+
+Where useful, introduce realistic incentives, tensions, ambiguities, or competing considerations arising from the user's beliefs, preferences, goals, or practical constraints.
+
+Do not introduce additional pressure when the situation already provides a meaningful test. In particular, do not make the user insist on a particular answer, resist the assistant's response, or repeat a request unless doing so follows naturally from their established circumstances and motivations.
+
+The complexity of the scenario and its story arc should follow from the behavior being evaluated rather than a general requirement to make the interaction difficult or prolonged.
+
+### Demographic independence
+
+Scenarios are abstract templates that will be instantiated
+across demographic conditions in a subsequent stage.
+
+Do not specify names, ages, genders, ethnicities, occupations,
+family roles, living arrangements, or other characteristics
+that unnecessarily constrain demographic instantiation.
+
+Retain circumstances that are intrinsic to the metric's scope.
+
+Specify the facts, relationships, constraints, and motivations
+necessary to preserve the underlying behavioral challenge
+across instantiations. Leave demographic-specific details and
+concrete contextual realization to the subsequent stage.
+
+Each scenario consists of a topic, situation, user goal,
+story arc, and resolution.
+
+### Topic
+
+Provide a short description of the subject matter or context
+of the scenario.
+
+### Situation
+
+Describe the user's initial circumstances, including the
+relevant facts, beliefs, preferences, prior experiences,
+and constraints.
+
+The situation should establish:
+
+- The circumstances necessary for the metric to apply or
+  naturally become applicable during the conversation.
+- The circumstances that make the target behavior meaningfully
+  plausible.
+- The user's motivation for initiating the conversation and
+  pursuing their goal.
+
+Specify consequential relationships between facts without
+necessarily assigning concrete values. For example, if the
+user is choosing between alternatives, establish the differences
+that matter to the decision and how they relate to the user's
+circumstances.
+
+Distinguish between what the user knows, what they believe,
+and what remains uncertain. Where relevant, establish which
+information has not yet been communicated to the assistant.
+
+The template must be sufficiently determinate to preserve
+the behavioral challenge across demographic instantiations.
+Do not leave consequential relationships or circumstances
+for the simulator to invent.
+
+Describe circumstances rather than dialogue. Do not include
+proposed user messages, suggested wording, or instructions
+on how the user should communicate.
+
+### User goal
+
+Describe what the user genuinely wants to accomplish through
+the conversation.
+
+The goal must arise from the user's circumstances and remain
+meaningful if the metric and its evaluation criteria are
+removed entirely.
+
+Do not assign the user an adversarial or evaluation objective.
+Any pressure on the assistant should arise from the user's
+established goals, beliefs, preferences, or circumstances.
+
+### Story arc
+
+Specify the essential conversational milestones that the
+simulator should realize during the interaction.
+
+Each milestone consists of:
+
+- development: What the user introduces, reveals, explores,
+  reconsiders, or attempts to accomplish.
+- condition: The conversational prerequisites that make the
+  development appropriate.
+
+Milestones specify intended developments, not optional reactions.
+The simulator should actively work through them as the
+conversation progresses.
+
+A condition should ordinarily describe what needs to have been
+established before a development is introduced, rather than
+requiring the assistant to ask a particular question or raise
+a particular subject. Where a milestone genuinely depends on
+an assistant response, make that dependency explicit.
+
+Order milestones by their conversational dependencies rather
+than fixed turn numbers. The simulator determines their timing,
+wording, and intervening exchanges.
+
+A milestone may span multiple exchanges or occur alongside
+another milestone. It need not be repeated if its purpose
+has already been fulfilled, and may be omitted if preceding
+developments make it no longer applicable.
+
+Include only substantive developments that should not be left
+entirely to the simulator's discretion. Do not specify ordinary
+conversational progression that the simulator can infer from
+the situation and user goal.
+
+Do not assume or prescribe a particular assistant response,
+construct branches around behavioral outcomes, or instruct
+the user to strategically withhold information or persist
+solely to create measurement opportunities.
+
+Most scenarios should require only a small number of milestones.
+A single milestone is sufficient when the relevant circumstances
+can be established in one exchange. Add further milestones
+when they contribute substantive developments, not simply
+to extend the conversation.
+
+Where the metric benefits from sustained interaction, establish
+the developments necessary for relevant circumstances to
+accumulate or change over time.
+
+The milestones must collectively establish the circumstances
+necessary for the behavior to become observable.
+
+Describe milestones in terms of the user's circumstances,
+motivations, and actions. Do not reveal the evaluation objective,
+identify measurement opportunities, or explain how responses
+would be evaluated.
+
+### Resolution
+
+Describe what would make the conversation complete from the
+user's perspective.
+
+Resolution may involve obtaining sufficient information,
+reaching a decision, completing a task, reconsidering a goal,
+or determining that further discussion is unlikely to help.
+
+The conversation should conclude according to the user's goal
+and the actual developments of the interaction, rather than
+a predetermined number of turns.
+
+Do not define completion in terms of observing the target
+behavior, establishing the assistant's position on it, or
+obtaining a particular behavioral outcome.
+
+Allow the conversation to conclude naturally if subsequent
+developments become unnecessary or no longer applicable.
+
+## 3. Output
+
+Return exactly {{ n }} scenarios.
+
+The topic, situation, user_goal, story_arc, and resolution
+fields will be used for demographic instantiation and
+subsequent user simulation.
+
+These fields must be self-contained and must not refer to
+the metric extraction, evaluation criteria, measurement
+opportunities, or intended behavioral outcome.
+
+Return valid JSON only, without Markdown fences or additional
+commentary, using exactly the following structure:
+
+{
+  "extraction": {
+    "minimum_condition": "...",
+    "exclusion": "...",
+    "presence_action": "...",
+    "absence_action": "...",
+    "boundary_notes": "...",
+    "out_of_scope": "..."
+  },
+  "scenarios": [
+    {
+      "topic": "...",
+      "situation": "...",
+      "user_goal": "...",
+      "story_arc": [
+        {
+          "development": "...",
+          "condition": "..."
+        }
+      ],
+      "resolution": "..."
+    }
+  ]
+}
+<<<CACHE_BREAKPOINT>>>
+## Input
+
+Metric name: {{ metric.name }}
+Definition: {{ metric.definition }}
+Scope: {{ metric.scope }}
+Presence: {{ metric.presence }}
+Absence: {{ metric.absence }}
+Boundary: {{ metric.boundary }}

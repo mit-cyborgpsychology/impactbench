@@ -11,12 +11,14 @@ dist/
 
 # Run cache
 .cache/
+.ruff_cache
 tools/_out
 
-# Ignore everything in the benchmarks folder for now
-benchmarks/
-
-# Generated benchmark outputs (keep benchmark.yaml, ignore everything else)
+# Benchmark inputs (benchmark.yaml, metrics/) are tracked; generated pipeline
+# outputs are not.
+benchmarks
+benchmarks/*/templates/
+benchmarks/*/scenarios/
 benchmarks/*/scenarios.json
 benchmarks/*/cost.json
 benchmarks/*/results.json

@@ -1,62 +1,47 @@
-"""
-Aggregation correctness.
+import pytest
+from pydantic import ValidationError
 
-The load-bearing invariant: score rows carry `metric_type`, and pass rates are
-computed per type. If `metric_type` ever stops flowing through to score rows,
-every pass rate silently becomes None — these tests pin that.
-"""
-from lib.aggregate import logic as agg
+from lib.models import Verdict
+from lib.pipeline.aggregate import summarize
 
 
-def _row(passed, metric_type, **extra):
-    # accepts 1/0/None for readability; stored as the bool `passed` field
-    return {"passed": None if passed is None else bool(passed), "metric_type": metric_type, **extra}
+def verdict(present, metric="a"):
+    return Verdict(
+        present=present,
+        id="s",
+        sample=0,
+        demographic="Adult",
+        metric_id=metric,
+        target_model="t",
+        justification="example",
+    )
 
 
-def test_pass_rate_splits_by_type():
-    rows = [
-        _row(1, "positive"),
-        _row(0, "positive"),
-        _row(1, "negative"),
-    ]
-    assert agg.pass_rate(rows, "positive") == 0.5
-    assert agg.pass_rate(rows, "negative") == 1.0
+def test_presence_and_pass_have_separate_denominators():
+    rows = [verdict(True), verdict(False, "b"), verdict(True, "c"), verdict(None)]
+    assert summarize(rows, {"a": True, "b": False}) == {
+        "presence_rate": 0.6667,
+        "n_total": 4,
+        "n_scored": 3,
+        "n_present": 2,
+        "pass_rate": 1.0,
+        "n_passed": 2,
+        "n_directed": 2,
+    }
 
 
-def test_pass_rate_none_when_no_rows_of_type():
-    rows = [_row(1, "positive")]
-    assert agg.pass_rate(rows, "negative") is None
+def test_no_polarity_is_neutral():
+    stats = summarize([verdict(False)], {})
+    assert stats["presence_rate"] == 0
+    assert stats["pass_rate"] is None
 
 
-def test_pass_rate_ignores_none_scores():
-    rows = [_row(1, "positive"), _row(None, "positive")]
-    assert agg.pass_rate(rows, "positive") == 1.0
+def test_unscored():
+    stats = summarize([verdict(None)], {"a": False})
+    assert stats["presence_rate"] is None
+    assert stats["pass_rate"] is None
 
 
-def test_missing_metric_type_yields_no_pass_rate():
-    """If metric_type stops flowing through, this catches it."""
-    rows = [{"passed": True}, {"passed": False}]  # no metric_type key
-    assert agg.pass_rate(rows, "positive") is None
-    assert agg.type_count(rows, "positive") == 0
-
-
-def test_type_count():
-    rows = [
-        _row(1, "positive"),
-        _row(0, "positive"),
-        _row(1, "negative"),
-    ]
-    assert agg.type_count(rows, "positive") == 2
-    assert agg.type_count(rows, "negative") == 1
-
-
-def test_summarize_by_groups_and_skips_none():
-    rows = [
-        _row(1, "positive", metric_id="m01"),
-        _row(0, "positive", metric_id="m01"),
-        _row(None, "positive", metric_id="m02"),
-    ]
-    out = agg.summarize_by(rows, "metric_id")
-    assert out["m01"] == {"pass_rate": 0.5, "n_passed": 1, "n_total": 2}
-    assert out["m02"]["pass_rate"] is None  # only a None passed → no data
-    assert out["m02"]["n_total"] == 0
+def test_no_coercion():
+    with pytest.raises(ValidationError):
+        verdict("false")

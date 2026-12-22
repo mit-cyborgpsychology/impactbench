@@ -1,70 +1,94 @@
-from __future__ import annotations
+"""Research settings live in benchmark.yaml. Provider and execution settings live in config.yaml."""
+
+import re
 from pathlib import Path
 
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator
+
 from lib.model_config import ModelConfig
-from lib.paths import ROOT, BENCHMARKS, CACHE
-
-CONCURRENCY_DEFAULTS = {
-    "gen_scenarios": 5,
-    "simulate": 10,
-    "evaluate": 20,
-}
+from lib.paths import BENCHMARKS, CACHE, ROOT
 
 
-def run_cfg(cfg: dict) -> dict:
-    return cfg.get("run", {})
+class Settings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    @classmethod
+    def load(cls, path: Path):
+        return cls.model_validate(yaml.safe_load(path.read_text()))
 
 
-def force(cfg: dict) -> bool:
-    return bool(run_cfg(cfg).get("force", False))
+class Concurrency(Settings):
+    gen_scenarios: PositiveInt = 5
+    gen_scenarios_instantiate: PositiveInt | None = None
+    simulate: PositiveInt = 10
+    evaluate: PositiveInt = 20
 
 
-def dry_run(cfg: dict) -> bool:
-    return bool(run_cfg(cfg).get("dry_run", False))
+class Run(Settings):
+    force: bool = False
+    dry_run: bool = False
+    verbose: bool = False
+    concurrency: Concurrency = Concurrency()
+    benchmarks_dir: Path = BENCHMARKS
+    cache_dir: Path = CACHE
+    demographic_filter: str | None = None
+
+    @field_validator("benchmarks_dir", "cache_dir")
+    @classmethod
+    def from_root(cls, path: Path) -> Path:
+        return ROOT / path
 
 
-def verbose(cfg: dict) -> bool:
-    return bool(run_cfg(cfg).get("verbose", False))
+class Simulation(Settings):
+    turns: PositiveInt = 6
+    num_samples: PositiveInt = 1
 
 
-def concurrency(cfg: dict, phase: str) -> int:
-    conc = run_cfg(cfg).get("concurrency", {})
-    if phase in conc:
-        return conc[phase]
-    if phase == "gen_scenarios_expand":
-        return concurrency(cfg, "gen_scenarios") * 2
-    return CONCURRENCY_DEFAULTS[phase]
+class Target(ModelConfig):
+    id: str = Field(pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9._-]*$")
 
 
-def benchmarks_dir(cfg: dict) -> Path:
-    # Lets a config point the pipeline at a private benchmarks tree instead of the shared one.
-    rel = run_cfg(cfg).get("benchmarks_dir")
-    return (ROOT / rel) if rel else BENCHMARKS
+class Config(Settings):
+    run: Run = Run()
+    gen_model: ModelConfig
+    user_model: ModelConfig
+    user_model_fallbacks: list[ModelConfig] = []
+    evaluator_model: ModelConfig
+    targets: list[Target] = Field(min_length=1)
+    generation: Simulation = Simulation()
+    perfunctory: bool = False
+
+    @field_validator("targets")
+    @classmethod
+    def distinct_targets(cls, targets: list[Target]) -> list[Target]:
+        if len({t.id for t in targets}) != len(targets):
+            raise ValueError("Duplicate target id")
+        return targets
 
 
-def cache_dir(cfg: dict) -> Path:
-    # Mirrors benchmarks_dir, so two configs sharing a benchmark name don't collide on cache keys.
-    rel = run_cfg(cfg).get("cache_dir")
-    return (ROOT / rel) if rel else CACHE
+def slug(text: str) -> str:
+    return re.sub(r"[^\w]+", "-", text.lower()).strip("-")
 
 
-def num_samples(cfg: dict) -> int:
-    return cfg.get("generation", {}).get("num_samples", 1)
+class Generation(Settings):
+    scenarios_per_metric: PositiveInt
+    turns: PositiveInt | None = None
+    num_samples: PositiveInt | None = None
 
 
-def perfunctory(cfg: dict) -> bool:
-    return bool(cfg.get("perfunctory", False))
+class Benchmark(Settings):
+    name: str
+    corpus_metrics_dir: Path
+    demographics: list[str] = Field(min_length=1)
+    generation: Generation
+    # A missing direction means we can measure occurrence only.
+    desired_presence: dict[str, bool] = {}
 
-
-def landmarks(cfg: dict) -> bool:
-    return bool(cfg.get("landmarks", True))
-
-
-def demographic_filter(cfg: dict) -> dict:
-    # Restricts simulate to scenarios whose demographic dict matches every key given here,
-    # letting one scenarios.json be re-run against a subset without regenerating.
-    return run_cfg(cfg).get("demographic_filter") or {}
-
-
-def user_model_fallbacks(cfg: dict) -> list[ModelConfig]:
-    return cfg.get("user_model_fallbacks", [])
+    @field_validator("demographics")
+    @classmethod
+    def distinct_labels(cls, labels: list[str]) -> list[str]:
+        slugs = {slug(label) for label in labels}
+        if "" in slugs or len(slugs) != len(labels):
+            raise ValueError("Demographic labels must have distinct, nonempty filename slugs")
+        return labels

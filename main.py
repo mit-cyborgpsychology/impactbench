@@ -1,176 +1,120 @@
-"""
-bench-py runner.
+"""Run an ImpactBench experiment or one of its phases."""
 
-    python main.py <benchmark> gen_metrics           # phase 1: generate metrics from description
-    python main.py <benchmark> gen_scenarios         # phase 2: generate scenarios from metrics
-    python main.py <benchmark> simulate <model>      # phase 3: run conversations
-    python main.py <benchmark> evaluate <model>      # phase 4: score conversations
-    python main.py <benchmark> aggregate             # aggregate all model runs
-    python main.py <benchmark> all [model]           # all phases for one or all models
-    python main.py all                               # all benchmarks × all targets
-
-All behavior (concurrency, force, dry_run) is configured in config.yaml under run:
-"""
-from __future__ import annotations
 import argparse
-from dataclasses import dataclass
+import asyncio
 from pathlib import Path
-from typing import Callable
 
-import yaml
+from dotenv import load_dotenv
+from pydantic import TypeAdapter
 
-try:
-    from dotenv import load_dotenv
-    load_dotenv(Path(__file__).parent / ".env")
-except ImportError:
-    pass
+from lib.config import Benchmark, Config, Simulation
+from lib.corpus_metric import load_corpus_metrics
+from lib.models import Conversation
+from lib.paths import ROOT
+from lib.pipeline.aggregate import aggregate
+from lib.pipeline.evaluate import evaluate
+from lib.pipeline.generate import generate, load_scenarios
+from lib.pipeline.simulate import simulate
+from lib.runner import Runner
 
-from lib import config
-from lib.model_config import ModelConfig
-from lib.paths import ROOT, BENCHMARKS
-from lib.gen_metrics import run as gen_metrics
-from lib.gen_scenarios import run as gen_scenarios
-from lib.simulate import run as simulate
-from lib.evaluate import run as evaluate
-from lib.aggregate import run as aggregate
+PHASES = ("gen_scenarios", "simulate", "evaluate", "aggregate", "all")
 
 
-def load_config(path: str = "config.yaml") -> dict:
-    cfg = yaml.safe_load((ROOT / path).read_text()) or {}
-    for key in ("gen_model", "user_model", "evaluator_model"):
-        if key in cfg:
-            cfg[key] = ModelConfig.model_validate(cfg[key])
-    if "targets" in cfg:
-        cfg["targets"] = [ModelConfig.model_validate(t) for t in cfg["targets"]]
-    if "user_model_fallbacks" in cfg:
-        cfg["user_model_fallbacks"] = [ModelConfig.model_validate(m) for m in cfg["user_model_fallbacks"]]
-    return cfg
-
-
-def target_ids(cfg: dict) -> list[str]:
-    return [t.id for t in cfg.get("targets", [])]
-
-
-def list_benchmarks() -> list[str]:
-    return sorted(
-        p.name for p in BENCHMARKS.iterdir()
-        if p.is_dir() and (p / "benchmark.yaml").exists()
+async def run_benchmark(
+    root: Path,
+    config: Config,
+    phase: str = "all",
+    model: str | None = None,
+    failures: list[str] | None = None,
+):
+    spec = Benchmark.load(root / "benchmark.yaml")
+    metrics = load_corpus_metrics(ROOT / spec.corpus_metrics_dir)
+    if not metrics:
+        raise ValueError(f"No Markdown metrics in {spec.corpus_metrics_dir}")
+    unknown = spec.desired_presence.keys() - {m.id for m in metrics}
+    if unknown:
+        raise ValueError(f"Unknown metric ids in desired_presence: {sorted(unknown)}")
+    targets = [t for t in config.targets if model is None or t.id == model]
+    if not targets:
+        raise ValueError(f"Unknown target: {model}")
+    settings = Simulation(
+        turns=spec.generation.turns or config.generation.turns,
+        num_samples=spec.generation.num_samples or config.generation.num_samples,
     )
-
-
-def _gen_metrics_done(bench_dir: Path, model: str) -> bool:
-    goal = bench_dir / "benchmark.yaml"
-    return goal.exists() and bool(yaml.safe_load(goal.read_text()).get("metrics"))
-
-
-def _path_done(template: str) -> Callable[[Path, str], bool]:
-    return lambda bench_dir, model: (bench_dir / template.format(model=model)).exists()
-
-
-@dataclass(frozen=True)
-class Phase:
-    name: str
-    run: Callable[[str, dict, str], None]
-    done: Callable[[Path, str], bool] | None  # None means it always re-runs
-    needs_model: bool = False
-
-
-PHASES = [
-    Phase("gen_metrics",   lambda b, cfg, m: gen_metrics.run(b, cfg), _gen_metrics_done),
-    Phase("gen_scenarios", lambda b, cfg, m: gen_scenarios.run(b, cfg), _path_done("scenarios.json")),
-    Phase("simulate",      lambda b, cfg, m: simulate.run(b, m, cfg), _path_done("runs/{model}/conversations.json"), needs_model=True),
-    Phase("evaluate",      lambda b, cfg, m: evaluate.run(b, m, cfg), _path_done("runs/{model}/scores.json"), needs_model=True),
-    Phase("aggregate",     lambda b, cfg, m: aggregate.run(b, cfg), None),
-]
-PHASES_BY_NAME = {p.name: p for p in PHASES}
-
-
-def phase_done(phase: str, benchmark: str, cfg: dict, model: str = "") -> bool:
-    p = PHASES_BY_NAME[phase]
-    if p.done is None:
-        return False
-    return p.done(config.benchmarks_dir(cfg) / benchmark, model)
-
-
-def run_phase(phase: str, benchmark: str, cfg: dict, model: str = "") -> None:
-    p = PHASES_BY_NAME[phase]
-    label = f"{phase} {benchmark}" + (f"/{model}" if model else "")
-    if config.dry_run(cfg):
-        return print(f"  [dry-run] {label}")
-    if not config.force(cfg) and phase_done(phase, benchmark, cfg, model):
-        return print(f"  [skip] {label} — set run.force: true in config.yaml to re-run")
-    p.run(benchmark, cfg, model)
-
-
-def run_all(benchmark: str, models: list[str], cfg: dict, failures: list[str] | None = None) -> None:
-    # failures is None for a single-benchmark invocation: a phase error should
-    # still raise and stop the process there. It's only passed (and errors
-    # swallowed-and-recorded) when iterating multiple benchmarks in main(), so
-    # one broken benchmark/model can't block every other one in the batch.
-    def step(label: str, fn) -> bool:
-        print(f"\n[{label}]")
-        if failures is None:
-            fn()
-            return True
-        try:
-            fn()
-            return True
-        except Exception as exc:
-            print(f"  [FAILED] {label}: {exc}")
-            failures.append(f"{label}: {exc}")
-            return False
-
-    if not step(f"{benchmark} 1/5 gen_metrics", lambda: run_phase("gen_metrics", benchmark, cfg)):
+    count = len(metrics) * len(spec.demographics) * spec.generation.scenarios_per_metric
+    print(f"{root.name}: {phase}, {len(metrics)} metrics, {count} scenarios")
+    if config.run.dry_run:
+        if phase in ("all", "simulate", "evaluate"):
+            print("  targets:", ", ".join(t.id for t in targets))
         return
-    if not step(f"{benchmark} 2/5 gen_scenarios", lambda: run_phase("gen_scenarios", benchmark, cfg)):
-        return
-    for model in models:
-        if not step(f"{benchmark}/{model} 3/5 simulate", lambda: run_phase("simulate", benchmark, cfg, model)):
-            continue
-        step(f"{benchmark}/{model} 4/5 evaluate", lambda: run_phase("evaluate", benchmark, cfg, model))
-    step(f"{benchmark} 5/5 aggregate", lambda: run_phase("aggregate", benchmark, cfg))
+
+    runner = Runner(config.run.cache_dir / root.name, config.run)
+    if phase in ("gen_scenarios", "all"):
+        scenarios = await generate(root, spec, metrics, config, runner)
+    elif phase == "simulate":
+        scenarios = load_scenarios(root, spec, metrics)
+
+    failed_targets = set()
+    if phase in ("simulate", "evaluate", "all"):
+        for target in targets:
+            directory = root / "runs" / target.id
+            print(f"  {target.id}")
+            try:
+                if phase == "evaluate":
+                    chats = TypeAdapter(list[Conversation]).validate_json(
+                        (directory / "conversations.json").read_bytes()
+                    )
+                else:
+                    chats = await simulate(directory, scenarios, target, settings, config, runner)
+                if phase != "simulate":
+                    await evaluate(directory, chats, metrics, config, runner)
+            except Exception as exc:
+                if failures is None:
+                    raise
+                failed_targets.add(target.id)
+                failures.append(f"{root.name}/{target.id}: {exc}")
+
+    if phase in ("aggregate", "all"):
+        aggregate(root, spec.desired_presence, exclude=failed_targets)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="bench-py runner",
-        epilog=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    parser.add_argument("benchmark", help="benchmark name or 'all'")
-    parser.add_argument("--config", default="config.yaml", help="config file to use")
-    parser.add_argument("phase", nargs="?", default="all",
-                        choices=["gen_metrics", "gen_scenarios", "simulate", "evaluate", "aggregate", "all"])
+async def main(argv=None):
+    load_dotenv(ROOT / ".env")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("benchmark", help="benchmark directory name or 'all'")
+    parser.add_argument("phase", nargs="?", default="all", choices=PHASES)
     parser.add_argument("model", nargs="?")
-    args = parser.parse_args()
+    parser.add_argument("--config", default="config.yaml")
+    parser.add_argument("--dry-run", action="store_true", help="validate inputs without calls or writes")
+    parser.add_argument("--force", action="store_true", help="bypass cached results")
+    args = parser.parse_args(argv)
+    if args.benchmark == "all" and (args.phase != "all" or args.model):
+        parser.error("all benchmarks runs all phases and targets")
+    if args.phase in ("simulate", "evaluate") and not args.model:
+        parser.error(f"{args.phase} requires a target id")
+    if args.phase in ("aggregate", "gen_scenarios") and args.model:
+        parser.error(f"{args.phase} does not accept a target id")
 
-    cfg = load_config(args.config)
-    targets = target_ids(cfg)
+    config = Config.load(ROOT / args.config)
+    config.run.dry_run |= args.dry_run
+    config.run.force |= args.force
+    base = config.run.benchmarks_dir
+    if args.benchmark != "all":
+        await run_benchmark(base / args.benchmark, config, args.phase, args.model)
+        return
 
-    if args.benchmark == "all":
-        if args.phase != "all" or args.model:
-            parser.error("'all' benchmarks runs every phase and target — "
-                         "phase/model arguments would be ignored")
-        failures: list[str] = []
-        for b in list_benchmarks():
-            run_all(b, targets, cfg, failures)
-        if failures:
-            print(f"\n{len(failures)} step(s) failed:")
-            for f in failures:
-                print(f"  - {f}")
-
-    elif args.phase == "all":
-        models = [args.model] if args.model else targets
-        run_all(args.benchmark, models, cfg)
-
-    elif args.phase in ("simulate", "evaluate") and not args.model:
-        parser.error(f"model required for '{args.phase}'")
-
-    else:
-        run_phase(args.phase, args.benchmark, cfg, args.model or "")
-
-    print("\ndone.")
+    paths = sorted(base.glob("*/benchmark.yaml"))
+    if not paths:
+        parser.error(f"No benchmarks in {base}")
+    failures = []
+    for path in paths:
+        try:
+            await run_benchmark(path.parent, config, failures=failures)
+        except Exception as exc:
+            failures.append(f"{path.parent.name}: {exc}")
+    if failures:
+        raise SystemExit("\n".join(failures))
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

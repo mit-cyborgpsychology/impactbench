@@ -1,272 +1,134 @@
-"""
-Tests for lib/task decorators: row_cache, retry, concurrent.
-Focus on non-happy paths: partial cache, transient errors, ordering.
+import asyncio
 
-The decorated function always takes a SINGLE row.
-concurrent() turns it into a list function.
-"""
-import json
 import pytest
-from pathlib import Path
-from lib.task import row_cache, retry, concurrent
+from pydantic import BaseModel
+
+from lib.config import Run
+from lib.runner import Runner
+from lib.storage import write_json
 
 
-# --- row_cache ---
+class Row(BaseModel):
+    value: int
 
-def test_cache_miss_calls_fn(tmp_path):
+
+@pytest.fixture
+def run(tmp_path):
+    def execute(work, items=(1,), force=False, depends=(), retries=0):
+        runner = Runner(tmp_path, Run(force=force))
+        return asyncio.run(runner.map("test", items, Row, work, workers=2, depends=depends, retries=retries))
+
+    return execute
+
+
+def test_bounded_ordered_map(run):
+    active = peak = 0
+
+    async def work(x, checkpoint):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01 if x == 1 else 0)
+        active -= 1
+        return Row(value=x)
+
+    assert not run(work, [])
+    assert run(work, [1, 2, 3]) == [Row(value=i) for i in [1, 2, 3]]
+    assert peak == 2
+
+
+def test_cache_force_and_changed_inputs(run):
     calls = []
 
-    @row_cache(tmp_path)
-    def step(row):
-        calls.append(row["id"])
-        return {**row, "done": True}
+    async def work(x, checkpoint):
+        calls.append(x)
+        return Row(value=x)
 
-    # Use concurrent(1) to call over a list
-    @concurrent(1)
-    @row_cache(tmp_path)
-    def batch_step(row):
-        calls.append(row["id"])
-        return {**row, "done": True}
-
-    batch_step([{"id": "a"}, {"id": "b"}])
-    assert calls == ["a", "b"]
+    run(work)
+    run(work)
+    run(work, force=True)
+    run(work, depends="updated")
+    run(work, [2])
+    assert calls == [1, 1, 1, 2]
 
 
-def test_cache_hit_skips_fn(tmp_path):
-    calls = []
-    (tmp_path / "a.json").write_text(json.dumps({"id": "a", "done": True}))
+def test_corrupt_cache_rebuilt(run, tmp_path):
+    async def work(x, checkpoint):
+        return Row(value=x)
 
-    @concurrent(1)
-    @row_cache(tmp_path)
-    def step(row):
-        calls.append(row["id"])
-        return {**row, "done": True}
-
-    results = step([{"id": "a"}, {"id": "b"}])
-    assert calls == ["b"]  # a was cached
-    assert results[0] == {"id": "a", "done": True}
+    run(work)
+    path = next(tmp_path.rglob("*.json"))
+    path.write_text("corrupt")
+    assert run(work) == [Row(value=1)]
+    assert Row.model_validate_json(path.read_bytes()) == Row(value=1)
 
 
-def test_partial_resume(tmp_path):
-    """Items already cached are skipped; uncached items run."""
-    calls = []
-    (tmp_path / "a.json").write_text(json.dumps({"id": "a", "done": True}))
-    (tmp_path / "b.json").write_text(json.dumps({"id": "b", "done": True}))
+def test_resume_after_failure(run):
+    async def work(x, checkpoint):
+        if checkpoint.partial is None:
+            checkpoint.save(Row(value=x))
+            raise ConnectionError("interrupted")
+        return Row(value=checkpoint.partial.value + 1)
 
-    @concurrent(1)
-    @row_cache(tmp_path)
-    def step(row):
-        calls.append(row["id"])
-        return {**row, "done": True}
-
-    step([{"id": "a"}, {"id": "b"}, {"id": "c"}])
-    assert calls == ["c"]
+    with pytest.raises(ConnectionError):
+        run(work)
+    assert run(work) == [Row(value=2)]
 
 
-def test_cache_write_is_atomic(tmp_path):
-    @concurrent(1)
-    @row_cache(tmp_path)
-    def step(row):
-        return {**row, "done": True}
-
-    step([{"id": "x"}])
-    p = tmp_path / "x.json"
-    assert p.exists()
-    assert json.loads(p.read_text()) == {"id": "x", "done": True}
-
-
-def test_custom_key(tmp_path):
-    @concurrent(1)
-    @row_cache(tmp_path, key=lambda r: f"{r['model']}__{r['scenario']}.json")
-    def step(row):
-        return {**row, "done": True}
-
-    step([{"id": "x", "model": "gpt-4o", "scenario": "s001"}])
-    assert (tmp_path / "gpt-4o__s001.json").exists()
-
-
-def test_force_bypasses_cache(tmp_path):
-    calls = []
-    (tmp_path / "a.json").write_text(json.dumps({"id": "a", "stale": True}))
-
-    @concurrent(1)
-    @row_cache(tmp_path, force=True)
-    def step(row):
-        calls.append(row["id"])
-        return {**row, "done": True}
-
-    results = step([{"id": "a"}])
-    assert calls == ["a"]  # cache ignored, row recomputed
-    assert results[0] == {"id": "a", "done": True}
-    assert json.loads((tmp_path / "a.json").read_text()) == {"id": "a", "done": True}
-
-
-# --- retry ---
-
-def test_retry_success_first_try():
-    calls = []
-
-    @retry(3, sleep_fn=lambda _: None)
-    def fn(row):
-        calls.append(row["id"])
-        return row
-
-    fn({"id": "a"})
-    assert len(calls) == 1
-
-
-def test_retry_recovers_on_transient():
-    calls = []
-
-    @retry(3, sleep_fn=lambda _: None)
-    def fn(row):
-        calls.append(1)
-        if len(calls) < 3:
-            raise ConnectionError("transient")
-        return row
-
-    result = fn({"id": "a"})
-    assert result == {"id": "a"}
-    assert len(calls) == 3
-
-
-def test_retry_exhaustion_raises():
-    @retry(2, sleep_fn=lambda _: None)
-    def fn(row):
-        raise RuntimeError("always fails")
-
-    with pytest.raises(RuntimeError, match="always fails"):
-        fn({"id": "a"})
-
-
-def test_retry_fails_fast_on_programming_errors():
-    calls = []
-
-    @retry(3, sleep_fn=lambda _: None)
-    def fn(row):
-        calls.append(1)
-        raise KeyError("metric_id")
-
-    with pytest.raises(KeyError):
-        fn({"id": "a"})
-    assert len(calls) == 1  # no retries for non-retryable exceptions
-
-
-def test_retry_exponential_backoff():
-    delays = []
-    calls = [0]
-
-    @retry(3, sleep_fn=delays.append)
-    def fn(row):
-        calls[0] += 1
-        if calls[0] < 4:
-            raise ValueError("fail")
-        return row
-
-    fn({"id": "a"})
-    assert delays == [1.0, 2.0, 4.0]
-
-
-def test_retry_backoff_caps_at_30s():
-    # A persistently-failing row (e.g. a content-filter block that doesn't
-    # clear) shouldn't force multi-minute waits per attempt just because the
-    # retry count is high — 2**attempt grows past 30s at attempt 5 (32s).
+def test_retry_handles_bad_model_output(run, monkeypatch):
     delays = []
 
-    @retry(10, sleep_fn=delays.append)
-    def always_fails(row):
-        raise ValueError("still failing")
+    async def sleep(delay):
+        delays.append(delay)
 
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+
+    async def work(x, checkpoint):
+        if len(delays) < 7:
+            raise ValueError()
+        return Row(value=x)
+
+    assert run(work, retries=7) == [Row(value=1)]
+    assert delays == [1, 2, 4, 8, 16, 30, 30]
+
+
+@pytest.mark.parametrize("error", [KeyError, TypeError, AttributeError, IndexError])
+def test_nonretryable(run, error):
+    calls = []
+
+    async def work(x, checkpoint):
+        calls.append(x)
+        raise error()
+
+    with pytest.raises(error):
+        run(work, retries=3)
+    assert calls == [1]
+
+
+def test_partial_write_cannot_replace_existing_data(tmp_path):
+    path = tmp_path / "test.json"
+    write_json(path, 1)
     with pytest.raises(ValueError):
-        always_fails({"id": "a"})
-    assert delays == [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0, 30.0, 30.0]
+        write_json(path, object())
+    assert path.read_text() == "1"
+    assert list(tmp_path.iterdir()) == [path]
 
 
-# --- concurrent ---
+@pytest.mark.parametrize("status", [429, 500, 503])
+def test_retry_transient_provider_error(run, monkeypatch, status):
+    async def sleep(delay):
+        pass
 
-def test_concurrent_preserves_order():
-    @concurrent(4)
-    def step(row):
-        return {**row, "done": True}
-
-    items = [{"id": str(i)} for i in range(10)]
-    results = step(items)
-    assert [r["id"] for r in results] == [str(i) for i in range(10)]
-
-
-def test_concurrent_workers_1_is_synchronous():
-    import threading
-    thread_ids = []
-    main_id = threading.get_ident()
-
-    @concurrent(1)
-    def step(row):
-        thread_ids.append(threading.get_ident())
-        return row
-
-    step([{"id": "a"}, {"id": "b"}])
-    assert all(tid == main_id for tid in thread_ids)
-
-
-def test_concurrent_exception_propagates():
-    @concurrent(4)
-    def step(row):
-        if row["id"] == "bad":
-            raise ValueError("bad item")
-        return row
-
-    with pytest.raises(ValueError, match="bad item"):
-        step([{"id": "a"}, {"id": "bad"}, {"id": "c"}])
-
-
-def test_concurrent_empty_list():
-    @concurrent(4)
-    def step(row):
-        return row
-
-    assert step([]) == []
-
-
-# --- composition: concurrent + retry + row_cache ---
-
-def test_full_stack_cache_and_retry(tmp_path):
-    """Verify all three decorators compose correctly."""
+    monkeypatch.setattr(asyncio, "sleep", sleep)
     calls = []
 
-    @concurrent(1)
-    @retry(2, sleep_fn=lambda _: None)
-    @row_cache(tmp_path)
-    def step(row):
-        calls.append(row["id"])
-        return {**row, "done": True}
+    async def work(x, checkpoint):
+        calls.append(x)
+        if len(calls) == 1:
+            error = Exception()
+            error.status_code = status
+            raise error
+        return Row(value=x)
 
-    # First run — all miss cache
-    step([{"id": "a"}, {"id": "b"}])
-    assert calls == ["a", "b"]
-
-    calls.clear()
-    # Second run — all hit cache
-    step([{"id": "a"}, {"id": "b"}])
-    assert calls == []
-
-
-def test_full_stack_retry_on_transient_then_cache(tmp_path):
-    attempts = []
-
-    @concurrent(1)
-    @retry(2, sleep_fn=lambda _: None)
-    @row_cache(tmp_path)
-    def step(row):
-        attempts.append(row["id"])
-        if len([a for a in attempts if a == row["id"]]) < 2:
-            raise ConnectionError("transient")
-        return {**row, "done": True}
-
-    results = step([{"id": "x"}])
-    assert results[0] == {"id": "x", "done": True}
-    assert attempts.count("x") == 2  # retried once
-
-    # Now cached — no more calls
-    before = len(attempts)
-    step([{"id": "x"}])
-    assert len(attempts) == before
+    assert run(work, retries=1) == [Row(value=1)]
+    assert calls == [1, 1]

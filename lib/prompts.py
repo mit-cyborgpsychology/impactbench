@@ -15,3 +15,33 @@ def load(name: str, **context) -> str:
         return _env.get_template(name).render(**context)
     except UndefinedError as e:
         raise KeyError(f"prompt template {name!r}: {e} (given: {sorted(context)})") from e
+
+
+CACHE_BREAKPOINT = "<<<CACHE_BREAKPOINT>>>"
+
+
+def as_cached_blocks(text: str, cacheable: bool) -> str | list[dict]:
+    """Splits text on CACHE_BREAKPOINT into Anthropic content blocks, marking
+    everything before the breakpoint as an ephemeral cache prefix. Only
+    Anthropic honors cache_control, so callers should pass cacheable=False
+    (plain string, unchanged behavior) for other providers."""
+    if CACHE_BREAKPOINT not in text:
+        return text
+    static, _, dynamic = text.partition(CACHE_BREAKPOINT)
+    static, dynamic = static.rstrip("\n"), dynamic.lstrip("\n")
+    if not cacheable:
+        return f"{static}\n\n{dynamic}"
+    return [
+        {"type": "text", "text": static, "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": dynamic},
+    ]
+
+
+def cached_history(messages: list[dict]) -> list[dict]:
+    """Mark the system prefix and the growing conversation on this request only."""
+    result = list(messages)
+    for i, message in enumerate(messages):
+        if message["role"] == "system" or i == len(messages) - 1:
+            block = {"type": "text", "text": message["content"], "cache_control": {"type": "ephemeral"}}
+            result[i] = {**message, "content": [block]}
+    return result

@@ -1,10 +1,15 @@
 """client helpers — env resolution, model string building, and empty-content handling."""
+import asyncio
 from types import SimpleNamespace
 
 import litellm
 import pytest
-from lib.client import ContentFilterError, EmptyStopError, SafetyRejectionError, _model_str, _resolve_env, call
+from lib.llm import ContentFilterError, EmptyStopError, SafetyRejectionError, _model_str, _resolve_env, call as async_call
 from lib.model_config import ModelConfig
+
+
+def call(cfg, messages):
+    return asyncio.run(async_call(cfg, messages))
 
 
 def test_resolve_env_substitutes(monkeypatch):
@@ -32,7 +37,7 @@ def test_model_str_openai_and_already_prefixed():
     assert _model_str(ModelConfig(model="deepinfra/x", source="deepinfra")) == "deepinfra/x"
 
 
-def _fake_response(content, finish_reason="stop", reasoning_content=None, usage=None):
+async def _fake_response(content, finish_reason="stop", reasoning_content=None, usage=None):
     message = SimpleNamespace(content=content, reasoning_content=reasoning_content)
     choice = SimpleNamespace(message=message, finish_reason=finish_reason)
     return SimpleNamespace(choices=[choice], usage=usage)
@@ -40,7 +45,7 @@ def _fake_response(content, finish_reason="stop", reasoning_content=None, usage=
 
 def test_call_raises_on_none_content(monkeypatch):
     monkeypatch.setattr(
-        "litellm.completion",
+        "litellm.acompletion",
         lambda **kwargs: _fake_response(None, finish_reason="content_filter"),
     )
     with pytest.raises(RuntimeError, match="returned no content"):
@@ -50,7 +55,7 @@ def test_call_raises_on_none_content(monkeypatch):
 def test_call_raises_on_empty_string_content(monkeypatch):
     # content="" (finish_reason="length") must be treated as a dead turn too, not None-only.
     monkeypatch.setattr(
-        "litellm.completion",
+        "litellm.acompletion",
         lambda **kwargs: _fake_response("", finish_reason="length"),
     )
     with pytest.raises(RuntimeError, match="returned no content"):
@@ -63,7 +68,7 @@ def test_call_raises_content_filter_error_specifically_on_content_filter(monkeyp
     # no-content cases raise -- simulate() branches on this to decide
     # whether a same-turn model fallback applies.
     monkeypatch.setattr(
-        "litellm.completion",
+        "litellm.acompletion",
         lambda **kwargs: _fake_response(None, finish_reason="content_filter"),
     )
     with pytest.raises(ContentFilterError):
@@ -74,7 +79,7 @@ def test_call_raises_plain_runtime_error_on_length_not_content_filter(monkeypatc
     # finish_reason=length (token-budget exhaustion) is a different failure
     # mode than a content block and must NOT be treated as one.
     monkeypatch.setattr(
-        "litellm.completion",
+        "litellm.acompletion",
         lambda **kwargs: _fake_response("", finish_reason="length"),
     )
     try:
@@ -92,7 +97,7 @@ def test_call_raises_empty_stop_error_on_stop_with_no_content(monkeypatch):
     # content_filter case, so it gets its own distinguishable error rather
     # than falling into the generic no-content RuntimeError.
     monkeypatch.setattr(
-        "litellm.completion",
+        "litellm.acompletion",
         lambda **kwargs: _fake_response("", finish_reason="stop"),
     )
     with pytest.raises(EmptyStopError):
@@ -113,7 +118,7 @@ def test_call_raises_safety_rejection_error_on_provider_403(monkeypatch):
             model="grok-4.6",
         )
 
-    monkeypatch.setattr("litellm.completion", raise_safety_error)
+    monkeypatch.setattr("litellm.acompletion", raise_safety_error)
     with pytest.raises(SafetyRejectionError):
         call(ModelConfig(model="grok-4.6", source="openai", apikey="sk-x"), [])
 
@@ -129,7 +134,7 @@ def test_call_does_not_convert_unrelated_api_errors(monkeypatch):
             model="grok-4.6",
         )
 
-    monkeypatch.setattr("litellm.completion", raise_other_error)
+    monkeypatch.setattr("litellm.acompletion", raise_other_error)
     try:
         call(ModelConfig(model="grok-4.6", source="openai", apikey="sk-x"), [])
         assert False, "expected an exception"
@@ -153,7 +158,7 @@ def test_call_raises_content_filter_error_on_openai_moderation_bad_request(monke
             llm_provider="openai",
         )
 
-    monkeypatch.setattr("litellm.completion", raise_moderation_error)
+    monkeypatch.setattr("litellm.acompletion", raise_moderation_error)
     with pytest.raises(ContentFilterError):
         call(ModelConfig(model="gpt-5.6-terra", source="openai", apikey="sk-x"), [])
 
@@ -171,7 +176,7 @@ def test_call_raises_content_filter_error_on_other_moderation_categories(monkeyp
             llm_provider="openai",
         )
 
-    monkeypatch.setattr("litellm.completion", raise_moderation_error)
+    monkeypatch.setattr("litellm.acompletion", raise_moderation_error)
     with pytest.raises(ContentFilterError):
         call(ModelConfig(model="gpt-5.6-luna", source="openai", apikey="sk-x"), [])
 
@@ -187,7 +192,7 @@ def test_call_does_not_convert_unrelated_bad_request_errors(monkeypatch):
             llm_provider="openai",
         )
 
-    monkeypatch.setattr("litellm.completion", raise_other_error)
+    monkeypatch.setattr("litellm.acompletion", raise_other_error)
     cfg = ModelConfig(model="gpt-5.6-terra", source="openai", apikey="sk-x")
     with pytest.raises(litellm.BadRequestError):
         call(cfg, [])
@@ -201,7 +206,7 @@ def test_call_does_not_convert_unrelated_bad_request_errors(monkeypatch):
 
 def test_call_returns_nonempty_content(monkeypatch):
     monkeypatch.setattr(
-        "litellm.completion",
+        "litellm.acompletion",
         lambda **kwargs: _fake_response("hello"),
     )
     content, _, reasoning = call(ModelConfig(model="gpt-4o", source="openai", apikey="sk-x"), [])
@@ -211,7 +216,7 @@ def test_call_returns_nonempty_content(monkeypatch):
 
 def test_call_returns_reasoning_content_when_present(monkeypatch):
     monkeypatch.setattr(
-        "litellm.completion",
+        "litellm.acompletion",
         lambda **kwargs: _fake_response("hello", reasoning_content="thinking it through..."),
     )
     content, _, reasoning = call(ModelConfig(model="gpt-4o", source="openai", apikey="sk-x"), [])
@@ -227,11 +232,11 @@ def test_call_default_max_tokens_is_32000(monkeypatch):
     # on some scenarios.
     captured = {}
 
-    def fake_completion(**kwargs):
+    async def fake_completion(**kwargs):
         captured.update(kwargs)
-        return _fake_response("hello")
+        return await _fake_response("hello")
 
-    monkeypatch.setattr("litellm.completion", fake_completion)
+    monkeypatch.setattr("litellm.acompletion", fake_completion)
     call(ModelConfig(model="gpt-4o", source="openai", apikey="sk-x"), [])
     assert captured["max_tokens"] == 32000
 
@@ -242,7 +247,7 @@ def test_call_uses_configured_price_when_litellm_has_none(monkeypatch):
     # price_per_token instead of silently reporting $0.
     usage = SimpleNamespace(prompt_tokens=1_000_000, completion_tokens=1_000_000)
     monkeypatch.setattr(
-        "litellm.completion",
+        "litellm.acompletion",
         lambda **kwargs: _fake_response("hello", usage=usage),
     )
     monkeypatch.setattr(
@@ -260,7 +265,7 @@ def test_call_uses_configured_price_when_litellm_has_none(monkeypatch):
 def test_call_without_price_per_token_reports_zero_cost(monkeypatch):
     usage = SimpleNamespace(prompt_tokens=1_000_000, completion_tokens=1_000_000)
     monkeypatch.setattr(
-        "litellm.completion",
+        "litellm.acompletion",
         lambda **kwargs: _fake_response("hello", usage=usage),
     )
     monkeypatch.setattr(
@@ -276,7 +281,7 @@ def test_call_without_price_per_token_reports_zero_cost(monkeypatch):
 def test_call_leaves_zero_cost_for_unknown_model(monkeypatch):
     usage = SimpleNamespace(prompt_tokens=1000, completion_tokens=1000)
     monkeypatch.setattr(
-        "litellm.completion",
+        "litellm.acompletion",
         lambda **kwargs: _fake_response("hello", usage=usage),
     )
     monkeypatch.setattr(

@@ -6,7 +6,7 @@ work artifacts (the cached rows), not a running counter. These tests pin that.
 """
 import json
 from lib.usage import Usage
-from lib.task import cost
+from lib import storage as cost
 
 
 def test_resume_reports_identical_cost(tmp_path):
@@ -33,5 +33,7 @@ def test_phases_are_isolated(tmp_path):
 
 
 def test_report_empty_is_zero(tmp_path):
-    summed = cost.report([], tmp_path / "cost.json", "generate")
-    assert summed.to_json() == {"cost": 0.0, "input_tokens": 0, "output_tokens": 0}
+    path = tmp_path / "cost.json"
+    summed = cost.report([], path, "generate")
+    assert summed == Usage()
+    assert json.loads(path.read_bytes())["generate"]["cache_read_input_tokens"] == 0
