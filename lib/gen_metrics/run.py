@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from lib import config
-from lib.core import gen_metrics as gen, cost
-from lib.pipeline.utils import load_yaml, save_yaml
+from lib.gen_metrics import logic as gen
+from lib.task import load_yaml, save_yaml, cost
 
 
 def run(benchmark: str, cfg: dict) -> None:
@@ -15,7 +15,7 @@ def run(benchmark: str, cfg: dict) -> None:
         user_cfg=cfg["gen_model"],
     )
 
-    goal["metrics"] = metrics
+    goal["metrics"] = [m.model_dump() for m in metrics]
     save_yaml(bench_dir / "benchmark.yaml", goal)
 
     cost.report([usage.to_json()], bench_dir / "cost.json", "gen_metrics")

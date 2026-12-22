@@ -4,8 +4,8 @@ Given a benchmark description, generate a set of well-defined, discrete, evaluat
 Oversample deliberately: output many high-quality, distinct metrics across difficulty levels,
 failure modes, and edge cases. It is better to generate too many than too few.
 
-BENCHMARK NAME: $benchmark_name
-DESCRIPTION: $description
+BENCHMARK NAME: {{ benchmark_name }}
+DESCRIPTION: {{ description }}
 
 QUALITY CONSTRAINTS:
 

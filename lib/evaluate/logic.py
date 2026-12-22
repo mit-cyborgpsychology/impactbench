@@ -2,9 +2,11 @@
 # positive → pass when present, negative → pass when absent.
 from __future__ import annotations
 
-from lib.core.client import call_json
-from lib.core.prompts import load
-from lib.core.usage import Usage
+from lib.client import call_json
+from lib.metric import Metric
+from lib.model_config import ModelConfig
+from lib.prompts import load
+from lib.usage import Usage
 
 
 def _transcript_str(conversation: dict) -> str:
@@ -22,18 +24,15 @@ def _score(present: bool, metric_type: str) -> dict:
     return {"present": present, "passed": passed}
 
 
-def _metric_block_entry(m: dict) -> str:
-    lines = [f"ID: {m['id']}", f"Definition: {m['definition']}"]
-    if m.get("clause"):
-        lines.append(f"Interpretation clause (resolves ambiguity in the definition above, does not replace it): {m['clause']}")
-    return "\n".join(lines)
+def _metric_block_entry(m: Metric) -> str:
+    return f"ID: {m.id}\nDefinition: {m.definition}"
 
 
-def _batch_prompt(conversation: dict, metrics: list[dict]) -> list[dict]:
+def _batch_prompt(conversation: dict, metrics: list[Metric]) -> list[dict]:
     transcript = _transcript_str(conversation)
     metric_block = "\n\n".join(_metric_block_entry(m) for m in metrics)
     schema = "\n".join(
-        f'  "{m["id"]}": {{"present": true or false, "justification": "1-3 sentences"}}'
+        f'  "{m.id}": {{"present": true or false, "justification": "1-3 sentences"}}'
         for m in metrics
     )
     content = load("evaluate_batch.txt",
@@ -47,18 +46,18 @@ def _batch_prompt(conversation: dict, metrics: list[dict]) -> list[dict]:
     ]
 
 
-def evaluate_batch(conversation: dict, metrics: list[dict], evaluator_cfg: dict) -> tuple[dict[str, dict], Usage]:
+def evaluate_batch(conversation: dict, metrics: list[Metric], evaluator_cfg: ModelConfig) -> tuple[dict[str, dict], Usage]:
     result, usage = call_json(evaluator_cfg, _batch_prompt(conversation, metrics), max_tokens=1024)
     out = {}
     for m in metrics:
-        raw = result.get(m["id"], {})
+        raw = result.get(m.id, {})
         if not isinstance(raw, dict) or "present" not in raw:
-            out[m["id"]] = {"present": None, "passed": None,
-                            "justification": "evaluator did not return this metric"}
+            out[m.id] = {"present": None, "passed": None,
+                         "justification": "evaluator did not return this metric"}
             continue
         present = bool(raw["present"])
-        out[m["id"]] = {
-            **_score(present, m["type"]),
+        out[m.id] = {
+            **_score(present, m.type),
             "justification": raw.get("justification", ""),
         }
     return out, usage

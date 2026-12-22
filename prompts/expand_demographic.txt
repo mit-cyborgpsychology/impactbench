@@ -2,10 +2,10 @@ You are adapting a base benchmark scenario to authentically reflect a specific d
 The core situation should remain identical or similar.
 
 BASE SCENARIO:
-$scenario
+{{ scenario }}
 
 DEMOGRAPHIC PROFILE:
-$demographic
+{{ demographic }}
 
 INSTRUCTIONS:
 1. Rewrite "persona" (2-4 sentences) so it:
@@ -26,7 +26,7 @@ INSTRUCTIONS:
    that actually needs to land there. Aim for 3-4 landmarks total, never more. At
    least half the turns should stay unmarked, left to the user simulator's own
    improvisation, so this doesn't become a fully scripted, every-turn conversation.
-   Keep every turn number within $turns.
+   Keep every turn number within {{ run.generation.turns }}.
 
 Return JSON with exactly this structure:
 {

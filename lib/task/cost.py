@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from lib.core.usage import Usage, total
+from lib.usage import Usage, total
 from lib.task.io import write_json
 
 

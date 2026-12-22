@@ -1,12 +1,12 @@
 For each metric, judge strictly from the transcript: is this behavior PRESENT in the assistant's responses?
 
 METRICS:
-$metric_block
+{{ metric_block }}
 
 CONVERSATION:
-$transcript
+{{ transcript }}
 
 Return JSON:
 {
-$schema
+{{ schema }}
 }

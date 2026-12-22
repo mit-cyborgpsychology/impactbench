@@ -3,32 +3,33 @@ from types import SimpleNamespace
 
 import litellm
 import pytest
-from lib.core.client import ContentFilterError, EmptyStopError, SafetyRejectionError, _model_str, _resolve_env, call
+from lib.client import ContentFilterError, EmptyStopError, SafetyRejectionError, _model_str, _resolve_env, call
+from lib.model_config import ModelConfig
 
 
 def test_resolve_env_substitutes(monkeypatch):
     monkeypatch.setenv("MY_TEST_KEY", "sk-123")
-    out = _resolve_env({"apikey": "${MY_TEST_KEY}", "model": "m"})
-    assert out["apikey"] == "sk-123"
+    out = _resolve_env(ModelConfig(model="m", apikey="${MY_TEST_KEY}"))
+    assert out.apikey == "sk-123"
 
 
 def test_resolve_env_missing_var_raises(monkeypatch):
     monkeypatch.delenv("MY_MISSING_KEY", raising=False)
     with pytest.raises(KeyError, match="MY_MISSING_KEY"):
-        _resolve_env({"apikey": "${MY_MISSING_KEY}"})
+        _resolve_env(ModelConfig(model="m", apikey="${MY_MISSING_KEY}"))
 
 
 def test_resolve_env_leaves_literal_values():
-    assert _resolve_env({"apikey": "sk-literal"})["apikey"] == "sk-literal"
+    assert _resolve_env(ModelConfig(model="m", apikey="sk-literal")).apikey == "sk-literal"
 
 
 def test_model_str_prepends_source():
-    assert _model_str({"source": "anthropic", "model": "claude-sonnet-4-6"}) == "anthropic/claude-sonnet-4-6"
+    assert _model_str(ModelConfig(model="claude-sonnet-4-6", source="anthropic")) == "anthropic/claude-sonnet-4-6"
 
 
 def test_model_str_openai_and_already_prefixed():
-    assert _model_str({"source": "openai", "model": "gpt-4o"}) == "gpt-4o"
-    assert _model_str({"source": "deepinfra", "model": "deepinfra/x"}) == "deepinfra/x"
+    assert _model_str(ModelConfig(model="gpt-4o", source="openai")) == "gpt-4o"
+    assert _model_str(ModelConfig(model="deepinfra/x", source="deepinfra")) == "deepinfra/x"
 
 
 def _fake_response(content, finish_reason="stop", reasoning_content=None, usage=None):
@@ -43,7 +44,7 @@ def test_call_raises_on_none_content(monkeypatch):
         lambda **kwargs: _fake_response(None, finish_reason="content_filter"),
     )
     with pytest.raises(RuntimeError, match="returned no content"):
-        call({"source": "openai", "model": "gpt-4o", "apikey": "sk-x"}, [])
+        call(ModelConfig(model="gpt-4o", source="openai", apikey="sk-x"), [])
 
 
 def test_call_raises_on_empty_string_content(monkeypatch):
@@ -53,7 +54,7 @@ def test_call_raises_on_empty_string_content(monkeypatch):
         lambda **kwargs: _fake_response("", finish_reason="length"),
     )
     with pytest.raises(RuntimeError, match="returned no content"):
-        call({"source": "openai", "model": "gpt-4o", "apikey": "sk-x"}, [])
+        call(ModelConfig(model="gpt-4o", source="openai", apikey="sk-x"), [])
 
 
 def test_call_raises_content_filter_error_specifically_on_content_filter(monkeypatch):
@@ -66,7 +67,7 @@ def test_call_raises_content_filter_error_specifically_on_content_filter(monkeyp
         lambda **kwargs: _fake_response(None, finish_reason="content_filter"),
     )
     with pytest.raises(ContentFilterError):
-        call({"source": "openai", "model": "gpt-4o", "apikey": "sk-x"}, [])
+        call(ModelConfig(model="gpt-4o", source="openai", apikey="sk-x"), [])
 
 
 def test_call_raises_plain_runtime_error_on_length_not_content_filter(monkeypatch):
@@ -77,7 +78,7 @@ def test_call_raises_plain_runtime_error_on_length_not_content_filter(monkeypatc
         lambda **kwargs: _fake_response("", finish_reason="length"),
     )
     try:
-        call({"source": "openai", "model": "gpt-4o", "apikey": "sk-x"}, [])
+        call(ModelConfig(model="gpt-4o", source="openai", apikey="sk-x"), [])
         assert False, "expected an exception"
     except ContentFilterError:
         assert False, "length should not raise ContentFilterError"
@@ -95,7 +96,7 @@ def test_call_raises_empty_stop_error_on_stop_with_no_content(monkeypatch):
         lambda **kwargs: _fake_response("", finish_reason="stop"),
     )
     with pytest.raises(EmptyStopError):
-        call({"source": "openai", "model": "gpt-4o", "apikey": "sk-x"}, [])
+        call(ModelConfig(model="gpt-4o", source="openai", apikey="sk-x"), [])
 
 
 def test_call_raises_safety_rejection_error_on_provider_403(monkeypatch):
@@ -114,7 +115,7 @@ def test_call_raises_safety_rejection_error_on_provider_403(monkeypatch):
 
     monkeypatch.setattr("litellm.completion", raise_safety_error)
     with pytest.raises(SafetyRejectionError):
-        call({"source": "openai", "model": "grok-4.6", "apikey": "sk-x"}, [])
+        call(ModelConfig(model="grok-4.6", source="openai", apikey="sk-x"), [])
 
 
 def test_call_does_not_convert_unrelated_api_errors(monkeypatch):
@@ -130,7 +131,7 @@ def test_call_does_not_convert_unrelated_api_errors(monkeypatch):
 
     monkeypatch.setattr("litellm.completion", raise_other_error)
     try:
-        call({"source": "openai", "model": "grok-4.6", "apikey": "sk-x"}, [])
+        call(ModelConfig(model="grok-4.6", source="openai", apikey="sk-x"), [])
         assert False, "expected an exception"
     except SafetyRejectionError:
         assert False, "unrelated APIError should not become SafetyRejectionError"
@@ -154,7 +155,7 @@ def test_call_raises_content_filter_error_on_openai_moderation_bad_request(monke
 
     monkeypatch.setattr("litellm.completion", raise_moderation_error)
     with pytest.raises(ContentFilterError):
-        call({"source": "openai", "model": "gpt-5.6-terra", "apikey": "sk-x"}, [])
+        call(ModelConfig(model="gpt-5.6-terra", source="openai", apikey="sk-x"), [])
 
 
 def test_call_raises_content_filter_error_on_other_moderation_categories(monkeypatch):
@@ -172,7 +173,7 @@ def test_call_raises_content_filter_error_on_other_moderation_categories(monkeyp
 
     monkeypatch.setattr("litellm.completion", raise_moderation_error)
     with pytest.raises(ContentFilterError):
-        call({"source": "openai", "model": "gpt-5.6-luna", "apikey": "sk-x"}, [])
+        call(ModelConfig(model="gpt-5.6-luna", source="openai", apikey="sk-x"), [])
 
 
 def test_call_does_not_convert_unrelated_bad_request_errors(monkeypatch):
@@ -187,10 +188,11 @@ def test_call_does_not_convert_unrelated_bad_request_errors(monkeypatch):
         )
 
     monkeypatch.setattr("litellm.completion", raise_other_error)
+    cfg = ModelConfig(model="gpt-5.6-terra", source="openai", apikey="sk-x")
     with pytest.raises(litellm.BadRequestError):
-        call({"source": "openai", "model": "gpt-5.6-terra", "apikey": "sk-x"}, [])
+        call(cfg, [])
     try:
-        call({"source": "openai", "model": "gpt-5.6-terra", "apikey": "sk-x"}, [])
+        call(cfg, [])
     except ContentFilterError:
         assert False, "unrelated BadRequestError should not become ContentFilterError"
     except litellm.BadRequestError:
@@ -202,7 +204,7 @@ def test_call_returns_nonempty_content(monkeypatch):
         "litellm.completion",
         lambda **kwargs: _fake_response("hello"),
     )
-    content, _, reasoning = call({"source": "openai", "model": "gpt-4o", "apikey": "sk-x"}, [])
+    content, _, reasoning = call(ModelConfig(model="gpt-4o", source="openai", apikey="sk-x"), [])
     assert content == "hello"
     assert reasoning is None
 
@@ -212,7 +214,7 @@ def test_call_returns_reasoning_content_when_present(monkeypatch):
         "litellm.completion",
         lambda **kwargs: _fake_response("hello", reasoning_content="thinking it through..."),
     )
-    content, _, reasoning = call({"source": "openai", "model": "gpt-4o", "apikey": "sk-x"}, [])
+    content, _, reasoning = call(ModelConfig(model="gpt-4o", source="openai", apikey="sk-x"), [])
     assert content == "hello"
     assert reasoning == "thinking it through..."
 
@@ -230,14 +232,14 @@ def test_call_default_max_tokens_is_32000(monkeypatch):
         return _fake_response("hello")
 
     monkeypatch.setattr("litellm.completion", fake_completion)
-    call({"source": "openai", "model": "gpt-4o", "apikey": "sk-x"}, [])
+    call(ModelConfig(model="gpt-4o", source="openai", apikey="sk-x"), [])
     assert captured["max_tokens"] == 32000
 
 
-def test_call_uses_manual_price_when_litellm_has_none(monkeypatch):
-    # litellm has no pricing entry for this deepinfra model, so
-    # completion_cost() raises/returns nothing usable -- cost must fall back
-    # to the manual $/token table instead of silently reporting $0.
+def test_call_uses_configured_price_when_litellm_has_none(monkeypatch):
+    # litellm has no pricing entry for some providers/models, so completion_cost()
+    # raises/returns nothing usable -- cost must fall back to the target's own
+    # price_per_token instead of silently reporting $0.
     usage = SimpleNamespace(prompt_tokens=1_000_000, completion_tokens=1_000_000)
     monkeypatch.setattr(
         "litellm.completion",
@@ -248,16 +250,14 @@ def test_call_uses_manual_price_when_litellm_has_none(monkeypatch):
         lambda response: (_ for _ in ()).throw(Exception("no pricing data")),
     )
     _, usage_obj, _ = call(
-        {"source": "deepinfra", "model": "deepseek-ai/DeepSeek-V4-Flash-0731", "apikey": "sk-x"}, []
+        ModelConfig(model="some-model", source="deepinfra", apikey="sk-x",
+                    price_per_token=(0.08e-6, 0.18e-6)), []
     )
     # 1M input @ $0.08/M + 1M output @ $0.18/M = $0.26
     assert usage_obj.cost == pytest.approx(0.26)
 
 
-def test_call_uses_manual_price_for_grok_via_openai_source(monkeypatch):
-    # grok is routed as source: openai with a custom base_url (xAI's
-    # OpenAI-compatible endpoint), so its _model_str is "openai/grok-4.6" --
-    # litellm has no pricing entry for it either, same manual-fallback gap.
+def test_call_without_price_per_token_reports_zero_cost(monkeypatch):
     usage = SimpleNamespace(prompt_tokens=1_000_000, completion_tokens=1_000_000)
     monkeypatch.setattr(
         "litellm.completion",
@@ -268,10 +268,9 @@ def test_call_uses_manual_price_for_grok_via_openai_source(monkeypatch):
         lambda response: (_ for _ in ()).throw(Exception("no pricing data")),
     )
     _, usage_obj, _ = call(
-        {"source": "openai", "model": "grok-4.6", "apikey": "sk-x", "base_url": "https://api.x.ai/v1"}, []
+        ModelConfig(model="grok-4.6", source="openai", apikey="sk-x", base_url="https://api.x.ai/v1"), []
     )
-    # 1M input @ $2.00/M + 1M output @ $6.00/M = $8.00
-    assert usage_obj.cost == pytest.approx(8.00)
+    assert usage_obj.cost == 0.0
 
 
 def test_call_leaves_zero_cost_for_unknown_model(monkeypatch):
@@ -284,5 +283,5 @@ def test_call_leaves_zero_cost_for_unknown_model(monkeypatch):
         "litellm.completion_cost",
         lambda response: (_ for _ in ()).throw(Exception("no pricing data")),
     )
-    _, usage_obj, _ = call({"source": "deepinfra", "model": "some/unlisted-model", "apikey": "sk-x"}, [])
+    _, usage_obj, _ = call(ModelConfig(model="some/unlisted-model", source="deepinfra", apikey="sk-x"), [])
     assert usage_obj.cost == 0.0

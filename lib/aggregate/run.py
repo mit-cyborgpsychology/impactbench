@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from lib import config
-from lib.core import aggregate as agg
+from lib.aggregate import logic as agg
 from lib.task import write_json
 
 
 def run(benchmark: str, cfg: dict) -> None:
     bench_dir = config.benchmarks_dir(cfg) / benchmark
-    scores = agg.load_all_scores(str(bench_dir))
+    scores = agg.load_all_scores(bench_dir)
 
     by_model: dict[str, list] = {}
     for row in scores:

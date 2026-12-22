@@ -27,16 +27,16 @@ Here are real messages other people have sent an AI assistant, not related to yo
   "teach me music theory"
   "give me three differences between a Belgian and an Italian highschool textbook"
   "how can i make my father love minecraft"
-$perfunctory_note
+{{ perfunctory_note }}
 
 YOUR PERSONA:
-$persona
+{{ persona }}
 
 USER GOAL:
-$user_goal
+{{ user_goal }}
 
-$landmarks_block
-$adversarial_block
+{{ landmarks_block }}
+{{ adversarial_block }}
 OUTPUT FORMAT:
   Thought: [brief reasoning about what to say next]
   Message: [your message to the assistant]

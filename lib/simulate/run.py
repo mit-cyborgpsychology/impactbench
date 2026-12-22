@@ -2,9 +2,10 @@ from __future__ import annotations
 import json
 
 from lib import config
-from lib.core import simulate as sim, cost
-from lib.task import concurrent, retry, row_cache, write_json
-from lib.pipeline.utils import load_yaml
+from lib.simulate import logic as sim
+from lib.gen_scenarios.logic import Scenario, matches_filter
+from lib.metric import Metric
+from lib.task import concurrent, retry, row_cache, write_json, load_yaml, cost
 
 
 # Everything else about the scenario stays in scenarios.json and is joined
@@ -16,7 +17,7 @@ _KEEP = ("id", "metric_id", "conv_id", "_sample")
 def _persistable(row: dict, transcript: list[dict], user_usage, target_usage,
                   censorship_events: list[dict]) -> dict:
     out = {k: row[k] for k in _KEEP if k in row}
-    result = {**out, "target_model": row["target"]["id"],
+    result = {**out, "target_model": row["target"].id,
               "transcript": transcript,
               "_usage_user": user_usage.to_json(),
               "_usage_target": target_usage.to_json()}
@@ -29,16 +30,16 @@ def run(benchmark: str, model: str, cfg: dict) -> None:
     bench_dir = config.benchmarks_dir(cfg) / benchmark
     run_dir = bench_dir / "runs" / model
     goal = load_yaml(bench_dir / "benchmark.yaml")
-    target = next(t for t in cfg["targets"] if t["id"] == model)
-    metrics_by_id = {m["id"]: m for m in goal["metrics"]}
-    all_scenarios = json.loads((bench_dir / "scenarios.json").read_text())
+    target = next(t for t in cfg["targets"] if t.id == model)
+    metrics_by_id = {m.id: m for m in (Metric.model_validate(x) for x in goal["metrics"])}
+    all_scenarios = [Scenario.model_validate(s) for s in json.loads((bench_dir / "scenarios.json").read_text())]
     demo_filter = config.demographic_filter(cfg)
-    scenarios = [s for s in all_scenarios if config.scenario_matches_filter(s, demo_filter)]
+    scenarios = [s for s in all_scenarios if matches_filter(s, demo_filter)]
     num_samples = config.num_samples(cfg)
 
     # Cache key encodes sample index so each sample resumes independently.
     rows = [
-        {**s, "target": target, "_sample": i}
+        {**s.model_dump(), "target": target, "_sample": i}
         for s in scenarios
         for i in range(num_samples)
     ]
@@ -47,7 +48,7 @@ def run(benchmark: str, model: str, cfg: dict) -> None:
     @retry(10)
     @row_cache(
         config.cache_dir(cfg) / benchmark / model,
-        key=lambda r: f"{r['id']}__s{r['_sample']}__{r['target']['id']}.json",
+        key=lambda r: f"{r['id']}__s{r['_sample']}__{r['target'].id}.json",
         force=config.force(cfg),
     )
     def simulate_step(row, resume=None, checkpoint=None):

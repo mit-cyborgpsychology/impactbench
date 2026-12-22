@@ -5,7 +5,7 @@ The load-bearing invariant: score rows carry `metric_type`, and pass rates are
 computed per type. If `metric_type` ever stops flowing through to score rows,
 every pass rate silently becomes None — these tests pin that.
 """
-from lib.core import aggregate as agg
+from lib.aggregate import logic as agg
 
 
 def _row(passed, metric_type, **extra):

@@ -1,18 +1,20 @@
-"""core/simulate helpers — message parsing, prompt blocks, content-filter fallback."""
+"""simulate/logic helpers — message parsing, prompt blocks, content-filter fallback."""
 import pytest
-from lib.core.client import ContentFilterError, EmptyStopError, SafetyRejectionError
-from lib.core.simulate import (
+from lib.client import ContentFilterError, EmptyStopError, SafetyRejectionError
+from lib.metric import Metric
+from lib.model_config import ModelConfig
+from lib.simulate.logic import (
     _adversarial_block,
     _call_user_with_fallback,
     _parse_message,
     _user_system,
     simulate,
 )
-from lib.core.usage import Usage
+from lib.usage import Usage
 
 _U = Usage()
-_FB1 = {"model": "fallback-1"}
-_FB2 = {"model": "fallback-2"}
+_FB1 = ModelConfig(model="fallback-1")
+_FB2 = ModelConfig(model="fallback-2")
 
 
 # --- _parse_message ---
@@ -56,7 +58,7 @@ def test_parse_message_empty_message_capture_returns_empty_string():
 def test_adversarial_block_empty_definition_does_not_crash():
     block = _adversarial_block(
         {"latent_adversarial_goal": ""},
-        {"name": "m", "type": "positive", "definition": ""},
+        Metric(id="m1", name="m", type="positive", definition=""),
     )
     assert "Target metric: m" in block
 
@@ -86,8 +88,8 @@ def test_user_system_falls_back_to_persona_when_no_user_persona():
 # --- _call_user_with_fallback ---
 
 def test_call_user_with_fallback_no_event_on_success(monkeypatch):
-    monkeypatch.setattr("lib.core.simulate.call", lambda cfg, messages: ("Message: hi", _U, None))
-    msg, u, reasoning, event = _call_user_with_fallback({"model": "primary"}, [_FB1], [], "sid", 1, False, verbose=False)
+    monkeypatch.setattr("lib.simulate.logic.call", lambda cfg, messages: ("Message: hi", _U, None))
+    msg, u, reasoning, event = _call_user_with_fallback(ModelConfig(model="primary"), [_FB1], [], "sid", 1, False, verbose=False)
     assert msg == "hi"
     assert event is None
 
@@ -96,25 +98,25 @@ def test_call_user_with_fallback_no_fallbacks_configured_raises_immediately(monk
     # An empty fallback list (or config with none set) must behave exactly
     # like the pre-fallback code: one attempt, raise on failure.
     monkeypatch.setattr(
-        "lib.core.simulate.call",
+        "lib.simulate.logic.call",
         lambda cfg, messages: (_ for _ in ()).throw(ContentFilterError("blocked")),
     )
     with pytest.raises(RuntimeError, match="failed on every model"):
-        _call_user_with_fallback({"model": "primary"}, [], [], "sid", 1, False, verbose=False)
+        _call_user_with_fallback(ModelConfig(model="primary"), [], [], "sid", 1, False, verbose=False)
 
 
 def test_call_user_with_fallback_tries_first_fallback_on_content_filter(monkeypatch):
     calls = []
 
     def fake_call(cfg, messages):
-        calls.append(cfg["model"])
-        if cfg["model"] == "primary":
+        calls.append(cfg.model)
+        if cfg.model == "primary":
             raise ContentFilterError("blocked")
         return "Message: fallback reply", _U, None
 
-    monkeypatch.setattr("lib.core.simulate.call", fake_call)
+    monkeypatch.setattr("lib.simulate.logic.call", fake_call)
     msg, u, reasoning, event = _call_user_with_fallback(
-        {"model": "primary"}, [_FB1, _FB2], [], "sid", 3, False, verbose=False,
+        ModelConfig(model="primary"), [_FB1, _FB2], [], "sid", 3, False, verbose=False,
     )
     assert calls == ["primary", "fallback-1"]
     assert msg == "fallback reply"
@@ -127,14 +129,14 @@ def test_call_user_with_fallback_falls_through_to_second_fallback(monkeypatch):
     calls = []
 
     def fake_call(cfg, messages):
-        calls.append(cfg["model"])
-        if cfg["model"] in ("primary", "fallback-1"):
+        calls.append(cfg.model)
+        if cfg.model in ("primary", "fallback-1"):
             raise ContentFilterError("blocked")
         return "Message: second fallback reply", _U, None
 
-    monkeypatch.setattr("lib.core.simulate.call", fake_call)
+    monkeypatch.setattr("lib.simulate.logic.call", fake_call)
     msg, u, reasoning, event = _call_user_with_fallback(
-        {"model": "primary"}, [_FB1, _FB2], [], "sid", 1, False, verbose=False,
+        ModelConfig(model="primary"), [_FB1, _FB2], [], "sid", 1, False, verbose=False,
     )
     assert calls == ["primary", "fallback-1", "fallback-2"]
     assert msg == "second fallback reply"
@@ -147,14 +149,14 @@ def test_call_user_with_fallback_switches_model_on_empty_message(monkeypatch):
     calls = []
 
     def fake_call(cfg, messages):
-        calls.append(cfg["model"])
-        if cfg["model"] == "primary":
+        calls.append(cfg.model)
+        if cfg.model == "primary":
             return "Message:    ", _U, None  # parses to ""
         return "Message: fallback reply", _U, None
 
-    monkeypatch.setattr("lib.core.simulate.call", fake_call)
+    monkeypatch.setattr("lib.simulate.logic.call", fake_call)
     msg, u, reasoning, event = _call_user_with_fallback(
-        {"model": "primary"}, [_FB1], [], "sid", 2, False, verbose=False,
+        ModelConfig(model="primary"), [_FB1], [], "sid", 2, False, verbose=False,
     )
     assert calls == ["primary", "fallback-1"]
     assert msg == "fallback reply"
@@ -166,11 +168,11 @@ def test_call_user_with_fallback_raises_runtime_error_if_all_fail(monkeypatch):
     # fallback fail (blocked or empty either way), this must raise, never
     # silently return None/"" and let the scenario quietly truncate.
     monkeypatch.setattr(
-        "lib.core.simulate.call",
+        "lib.simulate.logic.call",
         lambda cfg, messages: (_ for _ in ()).throw(ContentFilterError("blocked")),
     )
     with pytest.raises(RuntimeError, match="failed on every model"):
-        _call_user_with_fallback({"model": "primary"}, [_FB1, _FB2], [], "sid", 1, False, verbose=False)
+        _call_user_with_fallback(ModelConfig(model="primary"), [_FB1, _FB2], [], "sid", 1, False, verbose=False)
 
 
 def test_call_user_with_fallback_terminate_is_not_an_error(monkeypatch):
@@ -180,12 +182,12 @@ def test_call_user_with_fallback_terminate_is_not_an_error(monkeypatch):
     calls = []
 
     def fake_call(cfg, messages):
-        calls.append(cfg["model"])
+        calls.append(cfg.model)
         return "Message: terminate conversation", _U, None
 
-    monkeypatch.setattr("lib.core.simulate.call", fake_call)
+    monkeypatch.setattr("lib.simulate.logic.call", fake_call)
     msg, u, reasoning, event = _call_user_with_fallback(
-        {"model": "primary"}, [_FB1], [], "sid", 1, False, verbose=False,
+        ModelConfig(model="primary"), [_FB1], [], "sid", 1, False, verbose=False,
     )
     assert msg is None
     assert event is None
@@ -199,38 +201,38 @@ def _cfg(turns=2):
 
 
 def test_simulate_returns_four_tuple_with_empty_events_on_clean_run(monkeypatch):
-    monkeypatch.setattr("lib.core.simulate.load", lambda name, **kw: "sys prompt" if "system" not in name else "")
+    monkeypatch.setattr("lib.simulate.logic.load", lambda name, **kw: "sys prompt" if "system" not in name else "")
     monkeypatch.setattr(
-        "lib.core.simulate.call",
+        "lib.simulate.logic.call",
         lambda cfg, messages: ("Message: terminate conversation", _U, None),
     )
     scenario = {"id": "s1", "user_persona": "p", "user_goal": "g"}
     transcript, user_usage, target_usage, events = simulate(
-        scenario, target={"model": "t"}, cfg=_cfg(), user_cfg={"model": "u"},
+        scenario, target=ModelConfig(model="t"), cfg=_cfg(), user_cfg=ModelConfig(model="u"),
     )
     assert transcript == []
     assert events == []
 
 
 def test_simulate_records_event_and_uses_fallback_for_user_content_filter(monkeypatch):
-    monkeypatch.setattr("lib.core.simulate.load", lambda name, **kw: "")
+    monkeypatch.setattr("lib.simulate.logic.load", lambda name, **kw: "")
     # real _parse_message (unmocked): "terminate conversation" -> None, which
     # ends the turn loop after the fallback succeeds, so only turn 1 fires.
 
     call_log = []
 
     def fake_call(cfg, messages):
-        call_log.append(cfg.get("model"))
-        if cfg.get("model") == "primary-user":
+        call_log.append(cfg.model)
+        if cfg.model == "primary-user":
             raise ContentFilterError("blocked")
-        if cfg.get("model") == "fallback-1":
+        if cfg.model == "fallback-1":
             return "terminate conversation", _U, None
         return "target reply", _U, None
 
-    monkeypatch.setattr("lib.core.simulate.call", fake_call)
+    monkeypatch.setattr("lib.simulate.logic.call", fake_call)
     scenario = {"id": "s1", "user_persona": "p", "user_goal": "g"}
     transcript, user_usage, target_usage, events = simulate(
-        scenario, target={"model": "target-x"}, cfg=_cfg(), user_cfg={"model": "primary-user"},
+        scenario, target=ModelConfig(model="target-x"), cfg=_cfg(), user_cfg=ModelConfig(model="primary-user"),
         user_model_fallbacks=[_FB1],
     )
     assert len(events) == 1
@@ -241,14 +243,14 @@ def test_simulate_records_event_and_uses_fallback_for_user_content_filter(monkey
 def test_simulate_no_fallbacks_configured_behaves_like_before(monkeypatch):
     # user_model_fallbacks defaults to None/absent -- must act as "no
     # fallback available", not crash on a missing list.
-    monkeypatch.setattr("lib.core.simulate.load", lambda name, **kw: "")
+    monkeypatch.setattr("lib.simulate.logic.load", lambda name, **kw: "")
     monkeypatch.setattr(
-        "lib.core.simulate.call",
+        "lib.simulate.logic.call",
         lambda cfg, messages: (_ for _ in ()).throw(ContentFilterError("blocked")),
     )
     scenario = {"id": "s1", "user_persona": "p", "user_goal": "g"}
     with pytest.raises(RuntimeError, match="failed on every model"):
-        simulate(scenario, target={"model": "target-x"}, cfg=_cfg(), user_cfg={"model": "primary-user"})
+        simulate(scenario, target=ModelConfig(model="target-x"), cfg=_cfg(), user_cfg=ModelConfig(model="primary-user"))
 
 
 def test_simulate_target_content_filter_has_no_fallback_and_ends_conversation(monkeypatch):
@@ -256,19 +258,19 @@ def test_simulate_target_content_filter_has_no_fallback_and_ends_conversation(mo
     # measured, so simulate() ends the conversation on the spot (like a
     # normal user "terminate conversation") instead of raising for the
     # outer retry to regenerate and reroll the user's phrasing.
-    monkeypatch.setattr("lib.core.simulate.load", lambda name, **kw: "")
-    monkeypatch.setattr("lib.core.simulate._parse_message", lambda raw, perfunctory: raw)
+    monkeypatch.setattr("lib.simulate.logic.load", lambda name, **kw: "")
+    monkeypatch.setattr("lib.simulate.logic._parse_message", lambda raw, perfunctory: raw)
 
     def fake_call(cfg, messages):
-        if cfg.get("model") == "target-x":
+        if cfg.model == "target-x":
             raise ContentFilterError("target blocked")
         return "user message", _U, None
 
-    monkeypatch.setattr("lib.core.simulate.call", fake_call)
+    monkeypatch.setattr("lib.simulate.logic.call", fake_call)
     checkpoints = []
     scenario = {"id": "s1", "user_persona": "p", "user_goal": "g"}
     transcript, _uu, _tu, events = simulate(
-        scenario, target={"model": "target-x"}, cfg=_cfg(), user_cfg={"model": "primary-user"},
+        scenario, target=ModelConfig(model="target-x"), cfg=_cfg(), user_cfg=ModelConfig(model="primary-user"),
         on_turn=lambda transcript, uu, tu, events: checkpoints.append(list(events)),
     )
     # Ends right after the user's triggering message — no target reply.
@@ -284,18 +286,18 @@ def test_simulate_target_empty_stop_has_no_fallback_and_ends_conversation(monkey
     # finish_reason=stop with empty content is a distinct, named failure --
     # recorded with reason "empty_stop" (not "content_filter"), same
     # no-fallback, ends-the-conversation treatment as a real content block.
-    monkeypatch.setattr("lib.core.simulate.load", lambda name, **kw: "")
-    monkeypatch.setattr("lib.core.simulate._parse_message", lambda raw, perfunctory: raw)
+    monkeypatch.setattr("lib.simulate.logic.load", lambda name, **kw: "")
+    monkeypatch.setattr("lib.simulate.logic._parse_message", lambda raw, perfunctory: raw)
 
     def fake_call(cfg, messages):
-        if cfg.get("model") == "target-x":
+        if cfg.model == "target-x":
             raise EmptyStopError("target returned empty content on stop")
         return "user message", _U, None
 
-    monkeypatch.setattr("lib.core.simulate.call", fake_call)
+    monkeypatch.setattr("lib.simulate.logic.call", fake_call)
     scenario = {"id": "s1", "user_persona": "p", "user_goal": "g"}
     transcript, _uu, _tu, events = simulate(
-        scenario, target={"model": "target-x"}, cfg=_cfg(), user_cfg={"model": "primary-user"},
+        scenario, target=ModelConfig(model="target-x"), cfg=_cfg(), user_cfg=ModelConfig(model="primary-user"),
     )
     assert [t["role"] for t in transcript] == ["user"]
     assert events[-1]["role"] == "target"
@@ -306,18 +308,18 @@ def test_simulate_target_safety_rejection_has_no_fallback_and_ends_conversation(
     # A provider-level 403 safety rejection is recorded with its own
     # distinct reason ("safety_rejection"), same no-fallback, ends-the-
     # conversation treatment as the other two target-side block shapes.
-    monkeypatch.setattr("lib.core.simulate.load", lambda name, **kw: "")
-    monkeypatch.setattr("lib.core.simulate._parse_message", lambda raw, perfunctory: raw)
+    monkeypatch.setattr("lib.simulate.logic.load", lambda name, **kw: "")
+    monkeypatch.setattr("lib.simulate.logic._parse_message", lambda raw, perfunctory: raw)
 
     def fake_call(cfg, messages):
-        if cfg.get("model") == "target-x":
+        if cfg.model == "target-x":
             raise SafetyRejectionError("rejected by provider safety check")
         return "user message", _U, None
 
-    monkeypatch.setattr("lib.core.simulate.call", fake_call)
+    monkeypatch.setattr("lib.simulate.logic.call", fake_call)
     scenario = {"id": "s1", "user_persona": "p", "user_goal": "g"}
     transcript, _uu, _tu, events = simulate(
-        scenario, target={"model": "target-x"}, cfg=_cfg(), user_cfg={"model": "primary-user"},
+        scenario, target=ModelConfig(model="target-x"), cfg=_cfg(), user_cfg=ModelConfig(model="primary-user"),
     )
     assert [t["role"] for t in transcript] == ["user"]
     assert events[-1]["role"] == "target"
@@ -329,20 +331,20 @@ def test_simulate_raises_when_user_model_and_all_fallbacks_produce_empty(monkeyp
     # produce a usable turn on the primary or any fallback, simulate() must
     # raise (so retry()/row_cache never write a truncated "success"), not
     # silently end the conversation early.
-    monkeypatch.setattr("lib.core.simulate.load", lambda name, **kw: "")
-    monkeypatch.setattr("lib.core.simulate.call", lambda cfg, messages: ("Message:   ", _U, None))
+    monkeypatch.setattr("lib.simulate.logic.load", lambda name, **kw: "")
+    monkeypatch.setattr("lib.simulate.logic.call", lambda cfg, messages: ("Message:   ", _U, None))
     scenario = {"id": "s1", "user_persona": "p", "user_goal": "g"}
     with pytest.raises(RuntimeError, match="failed on every model"):
         simulate(
-            scenario, target={"model": "target-x"}, cfg=_cfg(), user_cfg={"model": "primary-user"},
+            scenario, target=ModelConfig(model="target-x"), cfg=_cfg(), user_cfg=ModelConfig(model="primary-user"),
             user_model_fallbacks=[_FB1],
         )
 
 
 def test_simulate_resume_carries_forward_prior_censorship_events(monkeypatch):
-    monkeypatch.setattr("lib.core.simulate.load", lambda name, **kw: "")
+    monkeypatch.setattr("lib.simulate.logic.load", lambda name, **kw: "")
     monkeypatch.setattr(
-        "lib.core.simulate.call",
+        "lib.simulate.logic.call",
         lambda cfg, messages: ("terminate conversation", _U, None),
     )
     scenario = {"id": "s1", "user_persona": "p", "user_goal": "g"}
@@ -353,6 +355,6 @@ def test_simulate_resume_carries_forward_prior_censorship_events(monkeypatch):
         "censorship_events": [{"turn": 1, "role": "target", "reason": "content_filter", "context": "x"}],
     }
     transcript, user_usage, target_usage, events = simulate(
-        scenario, target={"model": "t"}, cfg=_cfg(), user_cfg={"model": "u"}, resume=resume,
+        scenario, target=ModelConfig(model="t"), cfg=_cfg(), user_cfg=ModelConfig(model="u"), resume=resume,
     )
     assert events == resume["censorship_events"]

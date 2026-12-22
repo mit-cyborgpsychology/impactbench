@@ -1,7 +1,7 @@
-"""core/perfunctory — typo/punctuation perturbation."""
+"""simulate/perfunctory — typo/punctuation perturbation."""
 import random
 
-from lib.core.perfunctory import perfunctory as _perfunctory
+from lib.simulate.perfunctory import perfunctory as _perfunctory
 
 
 def test_perfunctory_short_text_never_invents_letters():

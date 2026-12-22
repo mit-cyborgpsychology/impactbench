@@ -13,7 +13,9 @@ All behavior (concurrency, force, dry_run) is configured in config.yaml under ru
 """
 from __future__ import annotations
 import argparse
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import yaml
 
@@ -24,16 +26,29 @@ except ImportError:
     pass
 
 from lib import config
+from lib.model_config import ModelConfig
 from lib.paths import ROOT, BENCHMARKS
-from lib.pipeline import gen_metrics, gen_scenarios, simulate, evaluate, aggregate
+from lib.gen_metrics import run as gen_metrics
+from lib.gen_scenarios import run as gen_scenarios
+from lib.simulate import run as simulate
+from lib.evaluate import run as evaluate
+from lib.aggregate import run as aggregate
 
 
 def load_config(path: str = "config.yaml") -> dict:
-    return yaml.safe_load((ROOT / path).read_text()) or {}
+    cfg = yaml.safe_load((ROOT / path).read_text()) or {}
+    for key in ("gen_model", "user_model", "evaluator_model"):
+        if key in cfg:
+            cfg[key] = ModelConfig.model_validate(cfg[key])
+    if "targets" in cfg:
+        cfg["targets"] = [ModelConfig.model_validate(t) for t in cfg["targets"]]
+    if "user_model_fallbacks" in cfg:
+        cfg["user_model_fallbacks"] = [ModelConfig.model_validate(m) for m in cfg["user_model_fallbacks"]]
+    return cfg
 
 
 def target_ids(cfg: dict) -> list[str]:
-    return [t["id"] for t in cfg.get("targets", [])]
+    return [t.id for t in cfg.get("targets", [])]
 
 
 def list_benchmarks() -> list[str]:
@@ -43,37 +58,48 @@ def list_benchmarks() -> list[str]:
     )
 
 
-def phase_done(phase: str, benchmark: str, cfg: dict, model: str = "") -> bool:
-    bench_dir = config.benchmarks_dir(cfg) / benchmark
+def _gen_metrics_done(bench_dir: Path, model: str) -> bool:
     goal = bench_dir / "benchmark.yaml"
+    return goal.exists() and bool(yaml.safe_load(goal.read_text()).get("metrics"))
 
-    if phase == "gen_metrics":
-        return goal.exists() and bool(yaml.safe_load(goal.read_text()).get("metrics"))
 
-    paths = {
-        "gen_scenarios": bench_dir / "scenarios.json",
-        "simulate":      bench_dir / "runs" / model / "conversations.json",
-        "evaluate":      bench_dir / "runs" / model / "scores.json",
-    }
-    return phase in paths and paths[phase].exists()
+def _path_done(template: str) -> Callable[[Path, str], bool]:
+    return lambda bench_dir, model: (bench_dir / template.format(model=model)).exists()
+
+
+@dataclass(frozen=True)
+class Phase:
+    name: str
+    run: Callable[[str, dict, str], None]
+    done: Callable[[Path, str], bool] | None  # None means it always re-runs
+    needs_model: bool = False
+
+
+PHASES = [
+    Phase("gen_metrics",   lambda b, cfg, m: gen_metrics.run(b, cfg), _gen_metrics_done),
+    Phase("gen_scenarios", lambda b, cfg, m: gen_scenarios.run(b, cfg), _path_done("scenarios.json")),
+    Phase("simulate",      lambda b, cfg, m: simulate.run(b, m, cfg), _path_done("runs/{model}/conversations.json"), needs_model=True),
+    Phase("evaluate",      lambda b, cfg, m: evaluate.run(b, m, cfg), _path_done("runs/{model}/scores.json"), needs_model=True),
+    Phase("aggregate",     lambda b, cfg, m: aggregate.run(b, cfg), None),
+]
+PHASES_BY_NAME = {p.name: p for p in PHASES}
+
+
+def phase_done(phase: str, benchmark: str, cfg: dict, model: str = "") -> bool:
+    p = PHASES_BY_NAME[phase]
+    if p.done is None:
+        return False
+    return p.done(config.benchmarks_dir(cfg) / benchmark, model)
 
 
 def run_phase(phase: str, benchmark: str, cfg: dict, model: str = "") -> None:
+    p = PHASES_BY_NAME[phase]
     label = f"{phase} {benchmark}" + (f"/{model}" if model else "")
     if config.dry_run(cfg):
         return print(f"  [dry-run] {label}")
-    # aggregate always re-runs: it is cheap and must pick up new model runs.
-    if phase != "aggregate" and not config.force(cfg) and phase_done(phase, benchmark, cfg, model):
+    if not config.force(cfg) and phase_done(phase, benchmark, cfg, model):
         return print(f"  [skip] {label} — set run.force: true in config.yaml to re-run")
-
-    runners = {
-        "gen_metrics":   lambda: gen_metrics.run(benchmark, cfg),
-        "gen_scenarios": lambda: gen_scenarios.run(benchmark, cfg),
-        "simulate":      lambda: simulate.run(benchmark, model, cfg),
-        "evaluate":      lambda: evaluate.run(benchmark, model, cfg),
-        "aggregate":     lambda: aggregate.run(benchmark, cfg),
-    }
-    runners[phase]()
+    p.run(benchmark, cfg, model)
 
 
 def run_all(benchmark: str, models: list[str], cfg: dict, failures: list[str] | None = None) -> None:

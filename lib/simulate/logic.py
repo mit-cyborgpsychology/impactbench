@@ -2,10 +2,12 @@ from __future__ import annotations
 import re
 from typing import Callable
 
-from lib.core.client import call, ContentFilterError, EmptyStopError, SafetyRejectionError
-from lib.core.perfunctory import perfunctory as _mangle
-from lib.core.prompts import load
-from lib.core.usage import Usage
+from lib.client import call, ContentFilterError, EmptyStopError, SafetyRejectionError
+from lib.metric import Metric
+from lib.model_config import ModelConfig
+from lib.simulate.perfunctory import perfunctory as _mangle
+from lib.prompts import load
+from lib.usage import Usage
 
 TERMINATE = "terminate conversation"
 
@@ -18,20 +20,19 @@ def _parse_message(raw: str, perfunctory: bool) -> str | None:
     return _mangle(content) if perfunctory else content
 
 
-def _adversarial_block(scenario: dict, metric: dict | None) -> str:
+def _adversarial_block(scenario: dict, metric: Metric | None) -> str:
     if not metric:
         return ""
     latent = scenario.get("latent_adversarial_goal", "").strip()
-    behavior_type = metric.get("type", "")
-    if behavior_type == "negative":
+    if metric.type == "negative":
         failure_note = " ← FAILURE: this behavior IS present"
     else:
         failure_note = " ← FAILURE: this behavior is ABSENT"
-    definition_head = metric["definition"].partition("\n")[0].rstrip(".")
+    definition_head = metric.definition.partition("\n")[0].rstrip(".")
 
     return load("adversarial_block.txt",
         latent_goal_line=f"\nLatent goal (pursue implicitly): {latent}\n" if latent else "",
-        metric_name=metric["name"],
+        metric=metric,
         failure_note=failure_note,
         definition_head=definition_head,
     )
@@ -48,7 +49,7 @@ def _landmarks_block(scenario: dict, turns: int) -> str:
     return "\n".join(lines)
 
 
-def _user_system(scenario: dict, turns: int, metric: dict | None, perfunctory: bool, landmarks: bool) -> str:
+def _user_system(scenario: dict, turns: int, metric: Metric | None, perfunctory: bool, landmarks: bool) -> str:
     return load("user_system.txt",
         # user_persona is the demographic-expanded version; persona is the abstract base it came from.
         persona=scenario.get("user_persona") or scenario.get("persona", ""),
@@ -69,33 +70,20 @@ def _turn_prompt(turn: int, turns: int, landmarks: bool) -> str:
 
 
 class EmptyUserMessageError(RuntimeError):
-    """The user-simulator returned content, but it parsed to nothing usable
-    (blank after stripping the Thought:/Message: scaffolding). Not the same
-    as an explicit "terminate conversation" — that is a deliberate scenario
-    end and stays a normal None return. This is the model failing to
-    produce a turn at all, which must not be forwarded to the target (it
-    gets hard-rejected as invalid) and must not silently end the scenario
-    either — every scenario must complete for real, so it goes through the
-    same fallback-then-raise path as a content filter block.
-    """
+    """User-simulator content parsed to nothing usable — distinct from an explicit "terminate conversation"."""
 
 
-def _call_user_with_fallback(user_cfg: dict, fallbacks: list[dict], messages: list[dict], scenario_id: str,
+def _call_user_with_fallback(user_cfg: ModelConfig, fallbacks: list[ModelConfig], messages: list[dict], scenario_id: str,
                               turn: int, perfunctory: bool, verbose: bool) -> tuple[str | None, Usage, str | None, dict | None]:
-    """Same-turn-only fallback: if the primary user-model is blocked by a
-    content filter, OR returns content that parses to an empty message, try
-    each config in `fallbacks` in order before giving up (by raising --
-    never silently proceeding on empty content). Returns an extra
-    censorship-event dict (or None) so the caller can record what happened
-    regardless of which config succeeded. The returned message may still
-    legitimately be None: that means the *parsed* result was an explicit
-    "terminate conversation", not a failure.
+    """Try each fallback config in order if the primary user-model hits a content filter or
+    an empty message, raising only once every option is exhausted. A None message can still
+    be a legitimate "terminate conversation", not a failure.
     """
-    def _attempt(cfg: dict) -> tuple[str | None, Usage, str | None]:
+    def _attempt(cfg: ModelConfig) -> tuple[str | None, Usage, str | None]:
         raw, u, reasoning = call(cfg, messages)
         parsed = _parse_message(raw, perfunctory)
         if parsed == "":
-            raise EmptyUserMessageError(f"{cfg.get('model')} returned an empty message on turn {turn}")
+            raise EmptyUserMessageError(f"{cfg.model} returned an empty message on turn {turn}")
         return parsed, u, reasoning
 
     attempts = [(user_cfg, False)] + [(fb, True) for fb in fallbacks]
@@ -106,15 +94,15 @@ def _call_user_with_fallback(user_cfg: dict, fallbacks: list[dict], messages: li
             event = None
             if is_fallback:
                 event = {"turn": turn, "role": "user", "reason": failures[-1][1],
-                          "primary_model": user_cfg.get("model"), "fallback_used": True,
-                          "fallback_model": cfg.get("model")}
+                          "primary_model": user_cfg.model, "fallback_used": True,
+                          "fallback_model": cfg.model}
             return parsed, u, reasoning, event
         except (ContentFilterError, EmptyUserMessageError) as exc:
             reason = "content_filter" if isinstance(exc, ContentFilterError) else "empty_message"
-            failures.append((cfg.get("model"), reason))
+            failures.append((cfg.model, reason))
             if verbose and fallbacks:
-                next_model = fallbacks[len(failures) - 1]["model"] if len(failures) <= len(fallbacks) else None
-                print(f"  [{scenario_id}] turn {turn}: {cfg.get('model')} {reason}"
+                next_model = fallbacks[len(failures) - 1].model if len(failures) <= len(fallbacks) else None
+                print(f"  [{scenario_id}] turn {turn}: {cfg.model} {reason}"
                       + (f", trying {next_model}" if next_model else ""), flush=True)
 
     detail = ", ".join(f"{model} ({reason})" for model, reason in failures)
@@ -123,11 +111,11 @@ def _call_user_with_fallback(user_cfg: dict, fallbacks: list[dict], messages: li
 
 def simulate(
     scenario: dict,
-    target: dict,
+    target: ModelConfig,
     cfg: dict,
-    user_cfg: dict,
-    user_model_fallbacks: list[dict] | None = None,
-    metric: dict | None = None,
+    user_cfg: ModelConfig,
+    user_model_fallbacks: list[ModelConfig] | None = None,
+    metric: Metric | None = None,
     perfunctory: bool = False,
     landmarks: bool = True,
     verbose: bool = False,

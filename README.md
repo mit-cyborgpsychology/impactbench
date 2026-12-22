@@ -49,9 +49,11 @@ benchmarks/<name>/
   results.json         # aggregated results across models
 
 lib/
-  core/               # pure functions: generate, simulate, evaluate, aggregate
-  pipeline/           # phase runners: orchestrate core + caching + concurrency
-  task/               # decorators: row_cache, concurrent, retry, write_json
+  client.py, model_config.py, metric.py, usage.py, prompts.py, config.py, paths.py   # shared across every phase
+  gen_metrics/, gen_scenarios/, simulate/, evaluate/, aggregate/
+    logic.py           # pure functions for that phase
+    run.py             # orchestrates logic.py with caching + concurrency
+  task/                 # infra: row_cache, concurrent, retry, write_json/load_yaml, cost reporting
 
 prompts/              # prompt templates
 tests/

@@ -2,13 +2,15 @@ from __future__ import annotations
 from pathlib import Path
 import json
 
-import yaml
+from lib.metric import Metric
+from lib.task.io import load_yaml
 
 
-def load_all_scores(bench_dir: str) -> list[dict]:
+def load_all_scores(bench_dir: Path) -> list[dict]:
     bench = Path(bench_dir)
-    spec = yaml.safe_load((bench / "benchmark.yaml").read_text())
-    metric_type = {m["id"]: m.get("type") for m in spec.get("metrics") or []}
+    spec = load_yaml(bench / "benchmark.yaml")
+    metrics = [Metric.model_validate(m) for m in spec.get("metrics") or []]
+    metric_type = {m.id: m.type for m in metrics}
 
     rows = []
     for path in sorted(bench.glob("runs/*/scores.json")):
