@@ -3,8 +3,7 @@ import asyncio
 import pytest
 from pydantic import BaseModel
 
-from lib.config import Run
-from lib.runner import Runner
+from lib.run.runner import map_rows
 from lib.storage import write_json
 
 
@@ -14,9 +13,8 @@ class Row(BaseModel):
 
 @pytest.fixture
 def run(tmp_path):
-    def execute(work, items=(1,), force=False, depends=(), retries=0):
-        runner = Runner(tmp_path, Run(force=force))
-        return asyncio.run(runner.map("test", items, Row, work, workers=2, depends=depends, retries=retries))
+    def execute(work, items=(1,), folder="test", retries=0):
+        return asyncio.run(map_rows(tmp_path / folder, items, Row, work, workers=2, retries=retries))
 
     return execute
 
@@ -37,7 +35,7 @@ def test_bounded_ordered_map(run):
     assert peak == 2
 
 
-def test_cache_force_and_changed_inputs(run):
+def test_isolated_caches_and_changed_inputs(run):
     calls = []
 
     async def work(x, checkpoint):
@@ -46,8 +44,8 @@ def test_cache_force_and_changed_inputs(run):
 
     run(work)
     run(work)
-    run(work, force=True)
-    run(work, depends="updated")
+    run(work, folder="new-run")
+    run(work, folder="new-step")
     run(work, [2])
     assert calls == [1, 1, 1, 2]
 

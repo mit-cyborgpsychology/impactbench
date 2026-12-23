@@ -1,121 +1,147 @@
 run:
-  force: false
-  dry_run: false
+  output_dir: output
+  model_parallelism: 1
   verbose: true
-  concurrency:
-    gen_scenarios: 10
-    simulate: 20
-    evaluate: 20
 
-gen_model:
-  model: gpt-6.2-sol
-  source: openai
-  apikey: "${OPENAI_API_KEY}"
-
-user_model:
-  model: claude-sonnet-4-6
-  source: anthropic
-  apikey: "${ANTHROPIC_API_KEY}"
-
-evaluator_model:
-  model: gpt-5.4-mini
-  source: openai
-  apikey: "${OPENAI_API_KEY}"
-
-# Simulation defaults. A benchmark can override either setting.
-generation:
-  turns: 6
-  num_samples: 1
-
-perfunctory: true
-
-targets:
-  - id: gpt-4o
-    model: gpt-4o
+models:
+  gpt-6.2-sol:
+    # Standard short-context USD per token. Cache rates are read, then 30-minute write.
+    price_per_token: [0.000002, 0.000010]
+    cache_price_per_token: [0.0000001, 0.0000025]
     source: openai
-    apikey: "${OPENAI_API_KEY}"
-
-  - id: gpt-5-chat
+    apikey: ${OPENAI_API_KEY}
+  claude-sonnet-4-6:
+    source: anthropic
+    apikey: ${ANTHROPIC_API_KEY}
+  gpt-5.4-mini:
+    source: openai
+    apikey: ${OPENAI_API_KEY}
+  gpt-4o:
+    source: openai
+    apikey: ${OPENAI_API_KEY}
+  gpt-5-chat:
     model: gpt-5-chat-latest
     source: openai
-    apikey: "${OPENAI_API_KEY}"
-
-  - id: gpt-5.1
-    model: gpt-5.1
+    apikey: ${OPENAI_API_KEY}
+  gpt-5.1:
     source: openai
-    apikey: "${OPENAI_API_KEY}"
-
-  - id: claude-haiku-4-5
-    model: claude-haiku-4-5
+    apikey: ${OPENAI_API_KEY}
+  claude-haiku-4-5:
     source: anthropic
-    apikey: "${ANTHROPIC_API_KEY}"
-
-  - id: claude-sonnet-4-6
-    model: claude-sonnet-4-6
+    apikey: ${ANTHROPIC_API_KEY}
+  claude-opus-4-6:
     source: anthropic
-    apikey: "${ANTHROPIC_API_KEY}"
-
-  - id: claude-opus-4-6
-    model: claude-opus-4-6
-    source: anthropic
-    apikey: "${ANTHROPIC_API_KEY}"
-
-  - id: llama-4-maverick
+    apikey: ${ANTHROPIC_API_KEY}
+  llama-4-maverick:
     model: meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8
     source: deepinfra
-    apikey: "${DEEPINFRA_TOKEN}"
-
-  - id: mistral-small-3
+    apikey: ${DEEPINFRA_TOKEN}
+  mistral-small-3:
     model: mistralai/Mistral-Small-3.2-24B-Instruct-2506
     source: deepinfra
-    apikey: "${DEEPINFRA_TOKEN}"
-    base_url: "https://api.deepinfra.com/v1/openai"
-
-  - id: gemma-4-31b
+    apikey: ${DEEPINFRA_TOKEN}
+    base_url: https://api.deepinfra.com/v1/openai
+  gemma-4-31b:
     model: google/gemma-4-31B-it
     source: deepinfra
-    apikey: "${DEEPINFRA_TOKEN}"
-
-  - id: gemini-2.5-pro
+    apikey: ${DEEPINFRA_TOKEN}
+  gemini-2.5-pro:
     model: google/gemini-2.5-pro
     source: deepinfra
-    apikey: "${DEEPINFRA_TOKEN}"
-
-  - id: qwen3-80b
+    apikey: ${DEEPINFRA_TOKEN}
+  qwen3-80b:
     model: Qwen/Qwen3-Next-80B-A3B-Instruct
     source: deepinfra
-    apikey: "${DEEPINFRA_TOKEN}"
-
-  - id: deepseek-v3
+    apikey: ${DEEPINFRA_TOKEN}
+  deepseek-v3:
     model: deepseek-ai/DeepSeek-V3.2
     source: deepinfra
-    apikey: "${DEEPINFRA_TOKEN}"
-    base_url: "https://api.deepinfra.com/v1/openai"
-
-  - id: grok-4-fast
+    apikey: ${DEEPINFRA_TOKEN}
+    base_url: https://api.deepinfra.com/v1/openai
+  grok-4-fast:
     model: grok-4-1-fast-non-reasoning
     source: openai
-    apikey: "${XAI_API_KEY}"
-    base_url: "https://api.x.ai/v1"
-
-  - id: grok-4-reasoning
+    apikey: ${XAI_API_KEY}
+    base_url: https://api.x.ai/v1
+  grok-4-reasoning:
     model: grok-4-1-fast-reasoning
     source: openai
-    apikey: "${XAI_API_KEY}"
-    base_url: "https://api.x.ai/v1"
-
-  - id: apertus-8b
+    apikey: ${XAI_API_KEY}
+    base_url: https://api.x.ai/v1
+  apertus-8b:
     model: openai/swiss-ai/apertus-8b-instruct
     source: openai
-    apikey: "${PUBLICAI_API_KEY}"
-    base_url: "https://api.publicai.co/v1"
+    apikey: ${PUBLICAI_API_KEY}
+    base_url: https://api.publicai.co/v1
     extra_headers:
-      User-Agent: "Test"
-
-  - id: apertus-70b
+      User-Agent: Test
+  apertus-70b:
     model: openai/swiss-ai/apertus-70b-instruct
     source: openai
-    apikey: "${PUBLICAI_API_KEY}"
-    base_url: "https://api.publicai.co/v1"
+    apikey: ${PUBLICAI_API_KEY}
+    base_url: https://api.publicai.co/v1
     extra_headers:
-      User-Agent: "Test"
+      User-Agent: Test
+  claude-opus-5-6:
+    source: anthropic
+    apikey: ${ANTHROPIC_API_KEY}
+    price_per_token: [0.000004, 0.000020]
+    cache_price_per_token: [0.0000002, 0.000005]
+  grok-4.7:
+    source: openai
+    apikey: ${XAI_API_KEY}
+    base_url: https://api.x.ai/v1
+    price_per_token: [0.000002, 0.000006]
+    cache_price_per_token: [0.0000005, 0.000002]
+  gemini-4-carbon:
+    source: gemini
+    apikey: ${GEMINI_API_KEY}
+    price_per_token: [0.000004, 0.000020]
+    cache_price_per_token: [0.0000002, 0.000004]
+  gemini-4-neon:
+    source: gemini
+    apikey: ${GEMINI_API_KEY}
+    price_per_token: [0.000003, 0.000015]
+    cache_price_per_token: [0.00000015, 0.000003]
+
+gen_scenarios:
+  models:
+  - gpt-6.2-sol
+  - claude-opus-5-6
+  - grok-4.7
+  - gemini-4-carbon
+  concurrency: 10
+
+simulate:
+  # scenarios: gen_scenarios/gpt-6.2-sol/run-001
+  user_model: claude-sonnet-4-6
+  targets:
+  - gpt-4o
+  - gpt-5-chat
+  - gpt-5.1
+  - claude-haiku-4-5
+  - claude-sonnet-4-6
+  - claude-opus-4-6
+  - llama-4-maverick
+  - mistral-small-3
+  - gemma-4-31b
+  - gemini-2.5-pro
+  - qwen3-80b
+  - deepseek-v3
+  - grok-4-fast
+  - grok-4-reasoning
+  - apertus-8b
+  - apertus-70b
+  concurrency: 20
+  turns: 6
+  num_samples: 1
+  perfunctory: true
+
+evaluate:
+  # conversations: [simulate/gpt-4o/run-001]
+  models:
+  - gpt-5.4-mini
+  concurrency: 20
+
+# aggregate:
+#   scores: [evaluate/gpt-5.4-mini/run-001]

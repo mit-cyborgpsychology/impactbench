@@ -4,13 +4,13 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from lib.config import Benchmark, Config, Run
+from lib.config import Benchmark, Config, Options
 from main import main, run_benchmark
 
 
 def test_defaults():
-    assert Run().concurrency.simulate == 10
-    assert not Run().force
+    assert Options().model_parallelism == 1
+    assert not Options().dry_run
 
 
 @pytest.mark.parametrize("labels", [[], ["??? "], ["a", "A!"]])
@@ -26,21 +26,21 @@ def test_custom_directory_dry_run(benchmark, config, tmp_path, capsys):
     asyncio.run(main(["all", "--config", str(path), "--dry-run"]))
     assert "example: all, 1 metrics, 2 scenarios" in capsys.readouterr().out
     assert not (benchmark / "templates").exists()
-    assert not config.run.cache_dir.exists()
+    assert not config.run.output_dir.exists()
 
 
 def test_invalid_target(benchmark, config):
-    with pytest.raises(ValueError, match="Unknown target"):
+    with pytest.raises(ValueError, match="Unknown simulate model"):
         asyncio.run(run_benchmark(benchmark, config, model="other"))
 
 
 def test_invalid_concurrency():
     with pytest.raises(ValidationError):
-        Run(concurrency={"evaluate": 0})
+        Options(model_parallelism=0)
 
 
 def test_duplicate_targets(config):
     data = config.model_dump()
-    data["targets"] *= 2
+    data["simulate"]["targets"] *= 2
     with pytest.raises(ValidationError, match="Duplicate"):
         Config.model_validate(data)

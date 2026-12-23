@@ -4,10 +4,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from lib import llm
-from lib.model_config import ModelConfig
 from lib.models import Conversation, Event
 from lib.pipeline.simulate import converse, history, parse_message
-from lib.runner import Checkpoint
+from lib.run.runner import Checkpoint
 from lib.usage import Usage
 
 
@@ -33,7 +32,7 @@ def run_chat(monkeypatch, tmp_path, scenario, config):
         mock = AsyncMock(side_effect=replies)
         monkeypatch.setattr(llm, "call", mock)
         progress = Checkpoint(tmp_path / "partial", resume)
-        result = asyncio.run(converse(scenario, 0, config.targets[0], config, turns, progress))
+        result = asyncio.run(converse(scenario, 0, config.models["test"], config, turns, progress))
         return result, [call.args[0].model for call in mock.call_args_list]
 
     return run
@@ -53,7 +52,7 @@ OK = ("hello", Usage(0.2), None)
     ],
 )
 def test_target_block_ends_without_fallback(run_chat, config, error, reason):
-    config.user_model_fallbacks = [ModelConfig(model="fallback")]
+    config.simulate.user_model_fallbacks = ["fb"]
     chat, calls = run_chat(HI, error(), turns=2)
     assert calls == ["user", "target"]
     assert len(chat.transcript) == 1
@@ -61,7 +60,7 @@ def test_target_block_ends_without_fallback(run_chat, config, error, reason):
 
 
 def test_ordered_user_fallbacks(run_chat, config):
-    config.user_model_fallbacks = [ModelConfig(model="fb1"), ModelConfig(model="fb2")]
+    config.simulate.user_model_fallbacks = ["fb1", "fb2"]
     chat, calls = run_chat(llm.ContentFilterError(), ("Message:  ", Usage(0.1), None), HI, OK)
     assert calls == ["user", "fb1", "fb2", "target"]
     assert chat.user_usage.cost == pytest.approx(0.2)
@@ -71,13 +70,13 @@ def test_ordered_user_fallbacks(run_chat, config):
 
 
 def test_exhausted_fallbacks(run_chat, config):
-    config.user_model_fallbacks = [ModelConfig(model="fb")]
+    config.simulate.user_model_fallbacks = ["fb"]
     with pytest.raises(RuntimeError, match="every model"):
         run_chat((" ", Usage(), None), llm.ContentFilterError())
 
 
 def test_explicit_termination(run_chat, config):
-    config.user_model_fallbacks = [ModelConfig(model="fb")]
+    config.simulate.user_model_fallbacks = ["fb"]
     chat, calls = run_chat(END)
     assert calls == ["user"]
     assert chat.transcript == []
@@ -85,7 +84,7 @@ def test_explicit_termination(run_chat, config):
 
 
 def test_resume_pending_reply_and_completed_turn(run_chat, config, tmp_path):
-    config.user_model_fallbacks = [ModelConfig(model="fb")]
+    config.simulate.user_model_fallbacks = ["fb"]
     with pytest.raises(ConnectionError):
         run_chat(llm.EmptyStopError(), HI, ConnectionError())
     pending = Conversation.model_validate_json((tmp_path / "partial").read_bytes())

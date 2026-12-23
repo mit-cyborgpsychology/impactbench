@@ -81,6 +81,7 @@ class Conversation(Observation):
 
 
 class Verdict(Observation):
+    simulation_run: str = ""
     present: StrictBool | None
     justification: str = Field(min_length=1)
     usage: Usage = Usage()

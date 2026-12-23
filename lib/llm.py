@@ -94,9 +94,15 @@ def _usage(response, cfg: ModelConfig) -> Usage:
 
     # litellm has no pricing entry for some providers/models; price_per_token
     # on the target config is an optional manual fallback for those.
-    if not cost and cfg.price_per_token:
+    if cfg.price_per_token and (not cost or cfg.cache_price_per_token):
         in_rate, out_rate = cfg.price_per_token
-        cost = input_tokens * in_rate + output_tokens * out_rate
+        read_rate, write_rate = cfg.cache_price_per_token or (in_rate, in_rate)
+        cost = (
+            (input_tokens - read - written) * in_rate
+            + read * read_rate
+            + written * write_rate
+            + output_tokens * out_rate
+        )
     return Usage(
         cost=cost or 0.0,
         input_tokens=input_tokens,
@@ -112,7 +118,7 @@ def _model_str(cfg: ModelConfig) -> str:
         return cfg.model
     # A base_url pointing at a third-party OpenAI-compatible API (xAI, PublicAI, ...)
     # needs the "openai/" prefix too, or litellm can't infer a provider and rejects the call.
-    if cfg.source == "openai" and not cfg.base_url:
+    if cfg.source == "openai" and not cfg.base_url and cfg.model in litellm.model_cost:
         return cfg.model
     return f"{cfg.source}/{cfg.model}"
 
@@ -162,6 +168,8 @@ async def call(
         kwargs["extra_headers"] = cfg.extra_headers
     if json_mode:
         kwargs["response_format"] = {"type": "json_object"}
+    if cfg.stream:
+        kwargs.update(stream=True, stream_options={"include_usage": True}, timeout=1200)
     try:
         try:
             response = await litellm.acompletion(**kwargs)
@@ -171,6 +179,11 @@ async def call(
                 raise
             kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
             response = await litellm.acompletion(**kwargs)
+        if cfg.stream:
+            chunks = [chunk async for chunk in response]
+            response = litellm.stream_chunk_builder(chunks, messages=messages)
+            if not response or not response.choices or not response.choices[0].finish_reason:
+                raise ConnectionError(f"{kwargs['model']} incomplete response stream")
     except (litellm.APIConnectionError, litellm.Timeout) as exc:
         raise ConnectionError(f"{kwargs['model']} connection failed") from exc
     except litellm.BadRequestError as exc:

@@ -2,14 +2,15 @@
 
 import re
 from itertools import product
-from pathlib import Path
 
 from lib import llm, prompts
-from lib.config import Config, Simulation, Target
+from lib.config import Config, Target
 from lib.models import Conversation, Event, Message, Scenario
 from lib.perfunctory import perfunctory as add_typos
-from lib.runner import Checkpoint, Runner
-from lib.storage import report, write_json
+from lib.pipeline.generate import load_scenarios
+from lib.run import Run
+from lib.run.runner import Checkpoint
+from lib.storage import write_json
 
 
 def parse_message(raw: str, perfunctory: bool) -> str | None:
@@ -35,7 +36,8 @@ def history(chat: Conversation, system: str, *, simulator: bool = False) -> list
 async def user_turn(chat: Conversation, system: str, config: Config) -> Message | None:
     messages = history(chat, system, simulator=True)
     reason = None
-    for model in [config.user_model, *config.user_model_fallbacks]:
+    for name in [config.simulate.user_model, *config.simulate.user_model_fallbacks]:
+        model = config.models[name]
         try:
             raw, usage, reasoning = await llm.call(model, messages, cache_history=True)
         except llm.BlockedResponse as error:
@@ -44,7 +46,7 @@ async def user_turn(chat: Conversation, system: str, config: Config) -> Message 
             continue
 
         chat.user_usage += usage
-        content = parse_message(raw, config.perfunctory)
+        content = parse_message(raw, config.simulate.perfunctory)
         if content == "":
             reason = "empty_message"
             continue
@@ -54,7 +56,7 @@ async def user_turn(chat: Conversation, system: str, config: Config) -> Message 
                     turn=len(chat.transcript) // 2 + 1,
                     role="user",
                     reason=reason,
-                    primary_model=config.user_model.model,
+                    primary_model=config.models[config.simulate.user_model].model,
                     fallback_model=model.model,
                 )
             )
@@ -79,7 +81,9 @@ async def converse(
         demographic=scenario.demographic,
         target_model=target.id,
     )
-    user_system = prompts.load("simulate/user_system.txt", scenario=scenario, perfunctory=config.perfunctory)
+    user_system = prompts.load(
+        "simulate/user_system.txt", scenario=scenario, perfunctory=config.simulate.perfunctory
+    )
     target_system = (
         scenario.target_system_prompt or prompts.load("simulate/default_target_system.txt").strip()
     )
@@ -112,31 +116,22 @@ async def converse(
     return chat
 
 
-async def simulate(
-    directory: Path,
-    scenarios: list[Scenario],
-    target: Target,
-    settings: Simulation,
-    config: Config,
-    runner: Runner,
-) -> list[Conversation]:
-    async def run(item, checkpoint):
-        scenario, sample = item
-        return await converse(scenario, sample, target, config, settings.turns, checkpoint)
-
-    label = config.run.demographic_filter
+async def simulate(run: Run) -> list[Conversation]:
+    options = run.config.simulate
+    turns = run.spec.generation.turns or options.turns
+    samples = run.spec.generation.num_samples or options.num_samples
+    scenarios = load_scenarios(run.inputs[0], run.spec, run.metrics)
+    label = options.demographic_filter
     selected = [s for s in scenarios if not label or s.demographic == label]
     if not selected:
         raise ValueError(f"No scenarios match demographic {label!r}")
-    chats = await runner.map(
-        "simulate",
-        list(product(selected, range(settings.num_samples))),
-        Conversation,
-        run,
-        workers=config.run.concurrency.simulate,
-        depends=(target, config.user_model, config.user_model_fallbacks, config.perfunctory, settings.turns),
+
+    async def play(item, checkpoint):
+        scenario, sample = item
+        return await converse(scenario, sample, run.model, run.config, turns, checkpoint)
+
+    chats = await run.map(
+        "conversations", list(product(selected, range(samples))), Conversation, play, options.concurrency
     )
-    write_json(directory / "conversations.json", chats)
-    report((c.user_usage for c in chats), directory / "cost.json", "simulate_user")
-    report((c.target_usage for c in chats), directory / "cost.json", "simulate_target")
+    write_json(run.path / "conversations.json", chats)
     return chats

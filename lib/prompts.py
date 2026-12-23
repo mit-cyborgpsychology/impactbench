@@ -1,3 +1,6 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from jinja2.exceptions import UndefinedError
 
@@ -10,9 +13,22 @@ _env = Environment(
 )
 
 
+_current = ContextVar("prompt_environment", default=_env)
+
+
+@contextmanager
+def snapshot(directory):
+    """Render the immutable copy belonging to this task, including parallel model runs."""
+    token = _current.set(_env.overlay(loader=FileSystemLoader(directory)))
+    try:
+        yield
+    finally:
+        _current.reset(token)
+
+
 def load(name: str, **context) -> str:
     try:
-        return _env.get_template(name).render(**context)
+        return _current.get().get_template(name).render(**context)
     except UndefinedError as e:
         raise KeyError(f"prompt template {name!r}: {e} (given: {sorted(context)})") from e
 

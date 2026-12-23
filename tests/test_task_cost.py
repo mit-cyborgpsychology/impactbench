@@ -1,39 +1,45 @@
-"""
-Cost reporting: correctness under resume and per-phase isolation.
+"""Check incremental usage, using the same records as a resumed run."""
 
-The whole point of the Usage design is that cost is a pure projection of the
-work artifacts (the cached rows), not a running counter. These tests pin that.
-"""
-import json
+from types import SimpleNamespace
+
+import pytest
+
+from lib.llm import _usage
+from lib.model_config import ModelConfig
+from lib.run.status import Status, read
 from lib.usage import Usage
-from lib import storage as cost
 
 
-def test_resume_reports_identical_cost(tmp_path):
-    """Reporting the same rows twice (fresh, then resumed-from-cache) gives the same total."""
-    rows = [Usage(1.0, 100, 50).to_json() for _ in range(3)]
-    path = tmp_path / "cost.json"
-
-    fresh = cost.report(iter(rows), path, "simulate")
-    resumed = cost.report(iter(rows), path, "simulate")  # same artifacts, re-summed
-
-    assert fresh.to_json() == resumed.to_json()
-    assert json.loads(path.read_text())["simulate"]["cost"] == 3.0
+@pytest.fixture
+def status(tmp_path):
+    (tmp_path / "status.json").write_text("{}")
+    return Status(tmp_path, False)
 
 
-def test_phases_are_isolated(tmp_path):
-    """Writing a second phase does not accumulate the first phase's cost."""
-    path = tmp_path / "cost.json"
-    cost.report([Usage(3.0, 0, 0).to_json()], path, "simulate")
-    cost.report([Usage(0.4, 0, 0).to_json()], path, "evaluate")
+def test_incremental_resume_reports_identical_cost(status, tmp_path):
+    status.charge("templates", "one", SimpleNamespace(usage=Usage(1, 100, 50)))
+    status.charge("templates", "one", SimpleNamespace(usage=Usage(2, 150, 80)))
+    status.charge("scenarios", "two", SimpleNamespace(usage=Usage(0.5, 50, 10)))
+    full = read(tmp_path / "cost.json")
+    assert full["total"]["cost"] == 2.5
+    assert full["total"]["input_tokens"] == 200
+    again = Status(tmp_path, False)
+    again.charge("templates", "one", SimpleNamespace(usage=Usage(2, 150, 80)))
+    again.charge("scenarios", "two", SimpleNamespace(usage=Usage(0.5, 50, 10)))
+    assert read(tmp_path / "cost.json") == full
 
-    data = json.loads(path.read_text())
-    assert data["simulate"]["cost"] == 3.0
-    assert data["evaluate"]["cost"] == 0.4
+
+def test_empty_cost(status, tmp_path):
+    status.save_cost()
+    assert read(tmp_path / "cost.json")["total"]["cost"] == 0
 
 
-def test_report_empty_is_zero(tmp_path):
-    path = tmp_path / "cost.json"
-    summed = cost.report([], path, "generate")
-    assert summed == Usage()
-    assert json.loads(path.read_bytes())["generate"]["cache_read_input_tokens"] == 0
+def test_cached_pricing_override(monkeypatch):
+    monkeypatch.setattr("litellm.completion_cost", lambda response: 0.3355405)
+    model = ModelConfig(model="test", price_per_token=(2e-6, 1e-5), cache_price_per_token=(1e-7, 2.5e-6))
+    usage = {
+        "prompt_tokens": 67917,
+        "completion_tokens": 21883,
+        "prompt_tokens_details": {"cached_tokens": 10065, "cache_write_tokens": 57747},
+    }
+    assert _usage(SimpleNamespace(usage=usage), model).cost == pytest.approx(0.364414)

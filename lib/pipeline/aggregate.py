@@ -1,11 +1,11 @@
 """Report occurrence separately from success, excluding indeterminate observations."""
 
 from collections import defaultdict
-from pathlib import Path
 
 from pydantic import TypeAdapter
 
 from lib.models import Verdict
+from lib.run import Run
 from lib.storage import write_json
 
 
@@ -28,22 +28,30 @@ def summarize(rows: list[Verdict], desired: dict[str, bool]) -> dict:
     }
 
 
-def aggregate(root: Path, desired: dict[str, bool], *, exclude: set[str] | None = None) -> list[dict]:
+async def aggregate(run: Run) -> list[dict]:
+    desired = run.spec.desired_presence
     results = []
-    for path in sorted(root.glob("runs/*/scores.json")):
-        if exclude and path.parent.name in exclude:
-            continue
-        rows = TypeAdapter(list[Verdict]).validate_json(path.read_bytes())
-        if any(v.target_model != path.parent.name for v in rows):
-            raise ValueError(f"Target mismatch in {path}")
-        result = {"target_model": path.parent.name, **summarize(rows, desired)}
-        for label, field in [("metric", "metric_id"), ("scenario", "id"), ("demographic", "demographic")]:
-            groups = defaultdict(list)
-            for row in rows:
-                groups[getattr(row, field)].append(row)
-            result[f"by_{label}"] = {key: summarize(group, desired) for key, group in groups.items()}
-        results.append(result)
+    run.status.start("evaluations", len(run.inputs))
+    for ref, path in zip(run.manifest["inputs"], run.inputs, strict=True):
+        verdicts = TypeAdapter(list[Verdict]).validate_json((path / "scores.json").read_bytes())
+        sources = defaultdict(list)
+        for verdict in verdicts:
+            sources[verdict.simulation_run, verdict.target_model].append(verdict)
+        for (source, target), rows in sources.items():
+            result = {
+                "evaluation_run": ref,
+                "simulation_run": source,
+                "target_model": target,
+                **summarize(rows, desired),
+            }
+            for label, field in [("metric", "metric_id"), ("scenario", "id"), ("demographic", "demographic")]:
+                groups = defaultdict(list)
+                for row in rows:
+                    groups[getattr(row, field)].append(row)
+                result[f"by_{label}"] = {key: summarize(group, desired) for key, group in groups.items()}
+            results.append(result)
+        run.status.finish_row("evaluations", ref, "completed")
     if not results:
-        raise FileNotFoundError(f"No scores found in {root / 'runs'}")
-    write_json(root / "results.json", results)
+        raise ValueError("No scores to aggregate")
+    write_json(run.path / "results.json", results)
     return results

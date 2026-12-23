@@ -4,10 +4,10 @@ import re
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator, model_validator
 
 from lib.model_config import ModelConfig
-from lib.paths import BENCHMARKS, CACHE, ROOT
+from lib.paths import BENCHMARKS, ROOT
 
 
 class Settings(BaseModel):
@@ -18,31 +18,45 @@ class Settings(BaseModel):
         return cls.model_validate(yaml.safe_load(path.read_text()))
 
 
-class Concurrency(Settings):
-    gen_scenarios: PositiveInt = 5
-    gen_scenarios_instantiate: PositiveInt | None = None
-    simulate: PositiveInt = 10
-    evaluate: PositiveInt = 20
-
-
-class Run(Settings):
-    force: bool = False
+class Options(Settings):
     dry_run: bool = False
     verbose: bool = False
-    concurrency: Concurrency = Concurrency()
+    model_parallelism: PositiveInt = 1
     benchmarks_dir: Path = BENCHMARKS
-    cache_dir: Path = CACHE
-    demographic_filter: str | None = None
+    output_dir: Path = ROOT / "output"
 
-    @field_validator("benchmarks_dir", "cache_dir")
+    @field_validator("benchmarks_dir", "output_dir")
     @classmethod
     def from_root(cls, path: Path) -> Path:
         return ROOT / path
 
 
+class Generators(Settings):
+    models: list[str] = Field(min_length=1)
+    concurrency: PositiveInt = 5
+    instantiate_concurrency: PositiveInt | None = None
+
+
 class Simulation(Settings):
+    scenarios: str | None = None
+    user_model: str
+    user_model_fallbacks: list[str] = []
+    targets: list[str] = Field(min_length=1)
+    concurrency: PositiveInt = 10
     turns: PositiveInt = 6
     num_samples: PositiveInt = 1
+    perfunctory: bool = False
+    demographic_filter: str | None = None
+
+
+class Evaluation(Settings):
+    models: list[str] = Field(min_length=1)
+    conversations: list[str] = []
+    concurrency: PositiveInt = 20
+
+
+class Aggregation(Settings):
+    scores: list[str] = []
 
 
 class Target(ModelConfig):
@@ -50,21 +64,32 @@ class Target(ModelConfig):
 
 
 class Config(Settings):
-    run: Run = Run()
-    gen_model: ModelConfig
-    user_model: ModelConfig
-    user_model_fallbacks: list[ModelConfig] = []
-    evaluator_model: ModelConfig
-    targets: list[Target] = Field(min_length=1)
-    generation: Simulation = Simulation()
-    perfunctory: bool = False
+    run: Options = Options()
+    models: dict[str, Target]
+    gen_scenarios: Generators
+    simulate: Simulation
+    evaluate: Evaluation
+    aggregate: Aggregation = Aggregation()
 
-    @field_validator("targets")
+    @field_validator("models", mode="before")
     @classmethod
-    def distinct_targets(cls, targets: list[Target]) -> list[Target]:
-        if len({t.id for t in targets}) != len(targets):
-            raise ValueError("Duplicate target id")
-        return targets
+    def register(cls, entries):
+        return {key: {"model": key, **values, "id": key} for key, values in entries.items()}
+
+    @model_validator(mode="after")
+    def validate_roles(self):
+        sim = self.simulate
+        for group in (
+            self.gen_scenarios.models,
+            sim.targets,
+            self.evaluate.models,
+            [sim.user_model, *sim.user_model_fallbacks],
+        ):
+            if len(set(group)) != len(group):
+                raise ValueError(f"Duplicate model in {group}")
+            if missing := set(group) - self.models.keys():
+                raise ValueError(f"Unregistered models: {sorted(missing)}")
+        return self
 
 
 def slug(text: str) -> str:

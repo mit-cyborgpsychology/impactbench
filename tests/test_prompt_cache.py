@@ -13,8 +13,8 @@ from lib.config import Target
 from lib.model_config import ModelConfig
 from lib.models import Conversation
 from lib.pipeline.simulate import converse
-from lib.runner import Checkpoint
-from lib.storage import report
+from lib.run.runner import Checkpoint
+from lib.run.status import Status
 from lib.usage import Usage
 
 
@@ -60,7 +60,7 @@ def test_stable_provider_prefixes(provider, source, url, routing):
 
 
 def test_both_sides_roll_anthropic_breakpoints(provider, config, scenario, tmp_path):
-    config.user_model = ModelConfig(model="user", source="anthropic")
+    config.models["user"] = Target(id="user", model="user", source="anthropic")
     target = Target(id="test", model="target", source="anthropic")
     asyncio.run(converse(scenario, 0, target, config, 3, Checkpoint(tmp_path / "working")))
     assert provider.call_count == 6
@@ -77,13 +77,15 @@ def test_both_sides_roll_anthropic_breakpoints(provider, config, scenario, tmp_p
 
 
 def test_fallback_uses_independent_formats_and_keeps_usage(provider, config, scenario, tmp_path):
-    config.user_model = ModelConfig(model="user", source="anthropic")
-    config.user_model_fallbacks = [ModelConfig(model="fb")]
+    config.models["user"] = Target(id="user", model="user", source="anthropic")
+    config.simulate.user_model_fallbacks = ["fb"]
     blocked = response(
         None, {"prompt_tokens": 80, "prompt_tokens_details": {"cached_tokens": 60}}, "content_filter"
     )
     provider.side_effect = [blocked, response(), blocked]
-    chat = asyncio.run(converse(scenario, 0, config.targets[0], config, 1, Checkpoint(tmp_path / "working")))
+    chat = asyncio.run(
+        converse(scenario, 0, config.models["test"], config, 1, Checkpoint(tmp_path / "working"))
+    )
     assert isinstance(provider.call_args_list[1].kwargs["messages"][0]["content"], str)
     assert chat.target_usage.cache_read_input_tokens == chat.user_usage.cache_read_input_tokens == 60
     assert chat.target_usage.uncached_input_tokens == 20
@@ -145,19 +147,20 @@ def test_checkpoint_and_cost_report_round_trip(tmp_path, config, scenario, provi
         }
     )
     path = tmp_path / "partial"
-    asyncio.run(converse(scenario, 0, config.targets[0], config, 1, Checkpoint(path)))
+    asyncio.run(converse(scenario, 0, config.models["test"], config, 1, Checkpoint(path)))
     resumed = Conversation.model_validate_json(path.read_bytes())
-    chat = asyncio.run(converse(scenario, 0, config.targets[0], config, 2, Checkpoint(path, resumed)))
+    chat = asyncio.run(converse(scenario, 0, config.models["test"], config, 2, Checkpoint(path, resumed)))
     assert chat.user_usage == chat.target_usage == Usage(0, 200, 0, 140, 20, 40)
     out = tmp_path / "cost.json"
-    report([chat.user_usage], out, "simulate_user")
-    assert json.loads(out.read_bytes())["simulate_user"]["cache_creation_input_tokens"] == 20
-    assert "140 cache read" in capsys.readouterr().out
+    (tmp_path / "status.json").write_text("{}")
+    Status(tmp_path, False).charge("conversations", "one", chat)
+    assert json.loads(out.read_bytes())["user"]["cache_creation_input_tokens"] == 20
+    assert json.loads(out.read_bytes())["total"]["cache_read_input_tokens"] == 280
 
 
 def test_legacy_scenario_keeps_its_simulation_cache_key(scenario):
-    from lib.runner import fingerprint
     from lib.models import Scenario
+    from lib.run.runner import fingerprint
 
     original = scenario.model_dump()
     original["usage"] = {"cost": 0.1, "input_tokens": 100, "output_tokens": 5}

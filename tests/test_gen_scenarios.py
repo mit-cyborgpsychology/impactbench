@@ -25,7 +25,7 @@ def test_structured_generation(monkeypatch, config, benchmark, wrapper):
     monkeypatch.setattr(llm, "call", reply)
     template = asyncio.run(
         llm.generate(
-            config.gen_model,
+            config.models["generator"],
             "gen_scenarios/generate_template.txt",
             Template,
             fixed={"metric_id": metric.id},

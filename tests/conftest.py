@@ -36,12 +36,20 @@ def scenario():
 def config(tmp_path):
     return Config.model_validate(
         {
-            "run": {"benchmarks_dir": str(tmp_path), "cache_dir": str(tmp_path / "cache")},
-            "gen_model": {"model": "generator"},
-            "user_model": {"model": "user"},
-            "evaluator_model": {"model": "judge"},
-            "targets": [{"id": "test", "model": "target", "apikey": "do-not-store"}],
-            "generation": {"turns": 2},
+            "run": {"benchmarks_dir": str(tmp_path), "output_dir": str(tmp_path / "output")},
+            "models": {
+                "generator": {},
+                "user": {},
+                "judge": {},
+                "test": {"model": "target", "apikey": "do-not-store"},
+                "second": {"model": "target"},
+                "fb": {},
+                "fb1": {},
+                "fb2": {},
+            },
+            "gen_scenarios": {"models": ["generator"]},
+            "simulate": {"targets": ["test"], "user_model": "user", "turns": 2},
+            "evaluate": {"models": ["judge"]},
         }
     )
 
